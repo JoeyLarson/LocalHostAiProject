@@ -66,6 +66,40 @@ just the `LLM_BASE_URL` env var, the design stays portable: on an NVIDIA host th
 LLM can become a normal GPU container with a one-line change. See
 [ARCHITECTURE.md §2.5](ARCHITECTURE.md).
 
+## Running the local AI (start / stop)
+
+The model lives in GPU VRAM only while `llama-server` is running. "Start" loads it;
+"stop" frees the VRAM. Two helper scripts and a VS Code task wrap this.
+
+**One-time setup:**
+1. Download the llama.cpp **Vulkan** Windows build and unzip it
+   (e.g. to `G:\llamacpp`) — <https://github.com/ggml-org/llama.cpp/releases>
+   (asset `llama-*-bin-win-vulkan-x64.zip`).
+2. Download a GGUF instruct model (the default is `Qwen2.5-14B-Instruct-Q4_K_M`)
+   into that folder's `models/` subdirectory.
+3. Tell the scripts where those are — either **edit the paths** at the top of
+   [`scripts/start-ai.ps1`](scripts/start-ai.ps1), or set environment variables:
+   ```powershell
+   setx LLAMA_SERVER "C:\path\to\llama-server.exe"
+   setx LLAMA_MODEL  "C:\path\to\model.gguf"
+   # optional: setx LLM_PORT 8081   (must match LLM_BASE_URL in .env)
+   ```
+   (`setx` affects new terminals — reopen VS Code afterward.)
+
+**Start / stop — two ways:**
+
+- **VS Code task (recommended):** `Ctrl+Shift+P` → **"Run Task"** → **Start AI**
+  or **Stop AI**. The shared config lives in `.vscode/tasks.json` (committed), so
+  anyone who clones the repo gets the same tasks.
+- **Terminal:** `.\scripts\start-ai.ps1` / `.\scripts\stop-ai.ps1`
+
+Once started, the model's built-in chat UI is at <http://localhost:8081> and its
+OpenAI-compatible API at <http://localhost:8081/v1>.
+
+> *Want a clickable button instead of the Run Task menu?* Install the
+> **`actboy168.tasks`** VS Code extension — it surfaces tasks as status-bar
+> buttons.
+
 ## Documentation
 
 - **[ARCHITECTURE.md](ARCHITECTURE.md)** — system design, components, request

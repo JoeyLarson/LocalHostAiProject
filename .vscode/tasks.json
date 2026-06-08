@@ -1,0 +1,24 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Start AI",
+      "detail": "Load the local model onto the GPU (chat UI at http://localhost:8081)",
+      "type": "shell",
+      "command": "powershell",
+      "args": ["-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\scripts\\start-ai.ps1"],
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": { "reveal": "always", "panel": "dedicated", "focus": false }
+    },
+    {
+      "label": "Stop AI",
+      "detail": "Unload the AI and free GPU VRAM",
+      "type": "shell",
+      "command": "powershell",
+      "args": ["-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\scripts\\stop-ai.ps1"],
+      "problemMatcher": [],
+      "presentation": { "reveal": "always", "panel": "shared", "focus": false }
+    }
+  ]
+}
