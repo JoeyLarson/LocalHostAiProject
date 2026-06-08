@@ -2,18 +2,19 @@
 
 A locally-hosted, full-stack AI application. A browser UI talks to a **FastAPI**
 backend that orchestrates two **Claude agents** (Planner, Writer) for reasoning
-and a **local vLLM model** for bulk generation, persisting state in
-**PostgreSQL** (managed via **pgAdmin**). Every service except the browser runs
-in Docker Compose.
+and a **local llama.cpp model server** for bulk generation, persisting state in
+**PostgreSQL** (managed via **pgAdmin**). Most services run in Docker Compose;
+the llama.cpp server runs natively on the host so it can use the GPU.
 
 **Two-tier inference is the core idea:** Claude (cloud) decides *what* to do;
-vLLM (local GPU) does the *volume* work cheaply and privately. The only
-paid/cloud dependency is the Anthropic API.
+llama.cpp (local GPU via Vulkan) does the *volume* work cheaply and privately.
+The only paid/cloud dependency is the Anthropic API.
 
 ## Status
 
 Greenfield. **Stage 1** is in place: the database layer (`db` + `pgadmin`).
-The backend, agents, vLLM service, and frontend are built in later layers — see
+The backend, agents, and frontend are built in later layers (the local llama.cpp
+server runs on the host) — see
 the build order in [ARCHITECTURE.md](ARCHITECTURE.md#8-build-order-agentic-coding).
 
 ## Quickstart
@@ -41,10 +42,11 @@ docker compose down -v      # stop + WIPE data (re-runs init.sql next time)
 |---------|-----|
 | Frontend | <http://localhost:8080> |
 | Backend API | <http://localhost:3000> |
-| vLLM | <http://localhost:8000> |
+| llama.cpp (host) | <http://localhost:8080> |
 | pgAdmin | <http://localhost:5050> |
 
-> Frontend, backend, and vLLM come online in later build layers.
+> Frontend and backend come online in later build layers. The llama.cpp server
+> runs natively on the host (not in Compose) so it can use the GPU.
 
 ## Documentation
 

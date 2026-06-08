@@ -11,16 +11,16 @@ This file is read in two contexts:
 **LocalHostAiProject** is a locally-hosted, full-stack AI application.
 
 - A browser UI talks to a **FastAPI** backend over HTTP.
-- The backend orchestrates two **Claude agents** (Planner, Writer) for reasoning and a **local vLLM model** for bulk generation.
+- The backend orchestrates two **Claude agents** (Planner, Writer) for reasoning and a **local llama.cpp model server** for bulk generation.
 - State is persisted in **PostgreSQL** (managed via pgAdmin).
-- Every service except the browser runs in **Docker Compose**.
+- Most services run in **Docker Compose**; the llama.cpp server runs natively on the host (for GPU access).
 
 **Two-tier inference is the core design:**
 - Claude (Anthropic API) handles reasoning: planning, routing, synthesis.
-- vLLM (local GPU, Mistral-7B) handles bulk/parallel subtask generation — no cost, nothing leaves the machine.
+- llama.cpp (local GPU via Vulkan; e.g. a Mistral-7B GGUF) handles bulk/parallel subtask generation — no cost, nothing leaves the machine.
 
 Repo: https://github.com/JoeyLarson/LocalHostAiProject.git  
-Status: greenfield
+Status: greenfield; DB layer (build-order layers 1–3) implemented.
 
 ---
 
@@ -31,8 +31,8 @@ Status: greenfield
 | Frontend | Plain HTML + vanilla JS, served by nginx |
 | Backend | Python 3.11, FastAPI, Uvicorn, Pydantic |
 | Agents | `anthropic` SDK, model `claude-sonnet-4-6` |
-| Local LLM | vLLM (`vllm/vllm-openai`), OpenAI-compatible API |
-| vLLM client | `openai` Python library pointed at `http://vllm:8000/v1` |
+| Local LLM | llama.cpp `llama-server` (Vulkan), OpenAI-compatible API, runs on host |
+| LLM client | `openai` Python library pointed at `LLM_BASE_URL` (`http://host.docker.internal:8080/v1`) |
 | Database | PostgreSQL 16, `asyncpg` connection pool |
 | DB admin | pgAdmin 4 |
 | Orchestration | Docker Compose |
@@ -58,7 +58,7 @@ LocalHostAiProject/
 │   │   ├── orchestrator.py        ← chains agents
 │   │   ├── planner.py             ← Claude planner agent
 │   │   ├── writer.py              ← Claude writer agent
-│   │   └── vllm_client.py         ← local model calls
+│   │   └── llm_client.py          ← local model calls (llama.cpp)
 │   └── db/
 │       ├── init.sql               ← schema (mounted into postgres container)
 │       └── models.py              ← asyncpg pool + queries
@@ -77,11 +77,13 @@ LocalHostAiProject/
 cp .env.example .env   # fill in secrets
 docker compose up
 ```
+The llama.cpp server is **not** part of Compose — start `llama-server` natively
+on the host so it can use the GPU (see ARCHITECTURE.md §2.5).
 
 **Service URLs (local):**
 - Frontend: http://localhost:8080
 - Backend API: http://localhost:3000
-- vLLM: http://localhost:8000
+- llama.cpp (host): http://localhost:8080
 - pgAdmin: http://localhost:5050
 
 **Health check:**
@@ -102,10 +104,10 @@ uvicorn main:app --reload --port 3000
 
 Build and verify each layer before starting the next. See ARCHITECTURE.md §8 for the full table.
 
-1. `docker-compose.yml` + `.env.example` + `.gitignore` — `docker compose up` starts postgres/pgadmin/vllm
-2. `db/init.sql` — pgAdmin shows both tables (`conversations`, `agent_runs`)
+1. `docker-compose.yml` + `.env.example` + `.gitignore` — `docker compose up` starts postgres/pgadmin
+2. `db/init.sql` — pgAdmin shows all three tables (`sessions`, `conversations`, `agent_runs`)
 3. `db/models.py` — a standalone script can insert and read a row
-4. `agents/vllm_client.py` — curl/script gets a completion from vLLM
+4. `agents/llm_client.py` — curl/script gets a completion from the local llama.cpp server (prereq: `llama-server` running on host)
 5. **`CLAUDE.md`** — agent persona and rules written (this file)
 6. `agents/planner.py`, `agents/writer.py` — each returns sane output standalone
 7. `agents/orchestrator.py` — a standalone script runs full plan → generate → write
@@ -119,13 +121,13 @@ Build and verify each layer before starting the next. See ARCHITECTURE.md §8 fo
 - **Python:** 3.11+. Use `async`/`await` throughout the backend — no blocking I/O on the event loop.
 - **Pydantic:** use for all FastAPI request/response models.
 - **asyncpg:** use the connection pool from `db/models.py`; do not open raw connections elsewhere.
-- **vLLM client:** always use the `openai` library pointed at `VLLM_URL`. Never hardcode `http://vllm:8000`.
+- **LLM client:** always use the `openai` library pointed at `LLM_BASE_URL`. Never hardcode the host/port.
 - **No ORM:** raw SQL via asyncpg only. Schema lives in `db/init.sql`.
 - **Config:** all secrets and URLs via environment variables. Never hardcode credentials. Follow `.env.example`.
 - **Agents:** both Planner and Writer load this file at runtime and inject it as the base system prompt. Keep agent logic in `agents/`; keep HTTP in `main.py`.
 - **Orchestrator:** must be testable as plain Python with no HTTP/ASGI setup.
-- **Docker:** containers refer to each other by service name (`db`, `vllm`, `backend`) — never `localhost`. The Postgres service is named `db` in `docker-compose.yml`.
-- **Error handling:** Claude API errors and vLLM errors must be caught and surfaced cleanly; never persist a partial agent run.
+- **Docker:** containers refer to each other by service name (`db`, `backend`) — never `localhost`. The Postgres service is named `db` in `docker-compose.yml`. The llama.cpp server runs on the host, reached via `host.docker.internal`.
+- **Error handling:** Claude API errors and local-LLM errors must be caught and surfaced cleanly; never persist a partial agent run.
 
 ---
 
@@ -144,7 +146,7 @@ Build and verify each layer before starting the next. See ARCHITECTURE.md §8 fo
 Returns stored conversation turns for a session.
 
 **GET /health**  
-Returns liveness status; checks DB + vLLM reachability.
+Returns liveness status; checks DB + LLM server reachability.
 
 ---
 
@@ -163,7 +165,8 @@ agent_runs    (id, session_id UUID→sessions, user_query, plan JSONB,
 conversation or agent_run for that session. The canonical schema lives in
 [`backend/db/init.sql`](backend/db/init.sql) — treat it as the source of truth.
 
-Index on `conversations(session_id, created_at)` for history reads.
+Index on `conversations(session_id, id)`; history is ordered by `id` (the
+monotonic insertion sequence), not `created_at`.
 
 ---
 
@@ -177,8 +180,8 @@ You are an AI agent inside LocalHostAiProject, a locally-hosted AI orchestration
 
 **Planner behavior:**
 - Input: a user query string.
-- Output: a JSON array of subtasks, each `{"task": "...", "agent": "vllm"}`.
-- Be concise and specific. Each subtask should be independently executable by the vLLM model.
+- Output: a JSON array of subtasks, each `{"task": "...", "agent": "local"}`.
+- Be concise and specific. Each subtask should be independently executable by the local model.
 - Return only valid JSON. No prose before or after.
 
 **Writer behavior:**

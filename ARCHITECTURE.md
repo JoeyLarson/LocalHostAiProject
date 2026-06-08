@@ -2,12 +2,13 @@
 
 A full-stack, locally-hosted AI application. A browser UI talks to a FastAPI
 backend, which orchestrates **Claude-based agents** (the reasoning layer) and a
-**local vLLM model** (the bulk-generation layer), persisting state in
-**PostgreSQL** managed via **pgAdmin**. Every service except the browser runs in
-Docker.
+**local llama.cpp model server** (the bulk-generation layer, GPU-accelerated via
+Vulkan), persisting state in **PostgreSQL** managed via **pgAdmin**. Most services
+run in Docker; the llama.cpp server runs **natively on the host** so it can use
+the GPU (see §2.5).
 
 - **Repo:** https://github.com/JoeyLarson/LocalHostAiProject.git
-- **Status:** greenfield (README only)
+- **Status:** greenfield; database layer (build-order layers 1–3) implemented.
 
 ---
 
@@ -25,13 +26,13 @@ Docker.
 │   main.py ──► Orchestrator ──► Planner Agent  (Claude)       │
 │                   │        └──► Writer Agent   (Claude)       │
 │                   │                                          │
-│                   ├──► vLLM client  ───────────────┐         │
+│                   ├──► LLM client  ────────────────┐         │
 │                   └──► DB layer (asyncpg)           │         │
 └───────────────────────┬─────────────────────────┬──┴────────┘
-                         │                         │
+                         │                         │ host.docker.internal
             ┌────────────▼──────────┐   ┌──────────▼───────────┐
-            │ PostgreSQL  :5432     │   │ vLLM OpenAI API :8000 │
-            │ (service: db)         │   │ (container: vllm)     │
+            │ PostgreSQL  :5432     │   │ llama.cpp     :8080   │
+            │ (service: db)         │   │ (host, Vulkan/AMD GPU)│
             └────────────▲──────────┘   └──────────────────────┘
                          │
             ┌────────────┴──────────┐
@@ -45,9 +46,9 @@ Docker.
 | Tier | Runs on | Used for | Cost |
 |------|---------|----------|------|
 | **Reasoning** | Claude (Anthropic API) | Planning, routing, synthesis, critique | Per-token, cloud |
-| **Generation** | vLLM (local GPU) | Bulk/parallel subtask generation | Free after hardware |
+| **Generation** | llama.cpp (local GPU, Vulkan) | Bulk/parallel subtask generation | Free after hardware |
 
-Claude decides *what* to do; vLLM does the *volume* work cheaply and privately.
+Claude decides *what* to do; llama.cpp does the *volume* work cheaply and privately.
 
 ---
 
@@ -66,12 +67,12 @@ Claude decides *what* to do; vLLM does the *volume* work cheaply and privately.
 - **Key endpoints:**
   - `POST /chat` — run the agent pipeline for one query.
   - `GET /history/{session_id}` — return stored turns.
-  - `GET /health` — liveness probe (checks DB + vLLM reachability).
+  - `GET /health` — liveness probe (checks DB + LLM server reachability).
 
 ### 2.3 Agent Orchestrator
 - **Responsibility:** the control flow that chains agents. Pure Python, no HTTP.
-- **Flow:** `plan → fan-out to vLLM → synthesize`. Testable in isolation with a
-  plain script before any HTTP exists.
+- **Flow:** `plan → fan-out to local LLM → synthesize`. Testable in isolation
+  with a plain script before any HTTP exists.
 
 ### 2.4 Claude Agents (Planner, Writer)
 - **Tech:** `anthropic` SDK, model `claude-sonnet-4-6`.
@@ -80,16 +81,24 @@ Claude decides *what* to do; vLLM does the *volume* work cheaply and privately.
 - **Planner:** query → JSON list of subtasks `[{"task","agent"}]`.
 - **Writer:** query + subtask results → final markdown answer.
 
-### 2.5 vLLM Local Model
-- **Tech:** `vllm/vllm-openai` image, serving an OpenAI-compatible HTTP API on
-  `:8000`.
+### 2.5 Local Model (llama.cpp)
+- **Tech:** `llama.cpp`'s `llama-server` with the **Vulkan** backend, serving an
+  OpenAI-compatible HTTP API on `:8080`.
+- **Runs on the host, not in Docker.** GPU passthrough to containers is not
+  viable for AMD on Windows (it would require ROCm-in-WSL2, unsupported for
+  consumer/RDNA cards). Vulkan rides the standard graphics driver, so running
+  `llama-server` natively lets it use the GPU. The Dockerized backend reaches it
+  via `http://host.docker.internal:8080/v1`.
 - **Client:** the backend uses the **`openai` Python library purely as a local
-  HTTP client**, with `base_url` set to `http://vllm:8000/v1` and a throwaway
-  `api_key`. **This does NOT use OpenAI/ChatGPT, requires no OpenAI account, and
-  costs nothing** — every request goes only to the local vLLM container and never
-  leaves the machine. The library is just a convenient, well-tested wrapper for
-  the request/response shape, streaming, and retries.
-- **Default model:** `mistralai/Mistral-7B-Instruct-v0.2`.
+  HTTP client**, with `base_url` set to the URL above and a throwaway `api_key`.
+  **This does NOT use OpenAI/ChatGPT, requires no OpenAI account, and costs
+  nothing** — every request stays on the machine. The library is just a
+  convenient, well-tested wrapper for the request/response shape and retries.
+- **Why llama.cpp (not vLLM)?** vLLM is CUDA-only; this machine has an AMD
+  RX 9070 XT. llama.cpp's Vulkan backend is the reliable way to use that GPU on
+  Windows. The client code is identical either way — only the server + URL change.
+- **Default model:** a GGUF instruct model, e.g.
+  `Mistral-7B-Instruct` quantized to `Q4_K_M` (good size/quality balance).
 - **Responsibility:** execute each planner subtask, run in parallel via
   `asyncio.gather`.
 
@@ -112,7 +121,7 @@ Claude decides *what* to do; vLLM does the *volume* work cheaply and privately.
    `sessions` row exists (insert-if-missing) before any child rows are written
 3. Orchestrator.run(query):
      a. Planner (Claude) reads CLAUDE.md → returns subtasks JSON
-     b. asyncio.gather → vLLM generates each subtask result in parallel
+     b. asyncio.gather → local LLM generates each subtask result in parallel
      c. Writer (Claude) reads CLAUDE.md → synthesizes final answer
 4. DB layer persists: user turn, agent_run (plan+answer), assistant turn
 5. FastAPI returns {plan, answer, session_id}
@@ -150,7 +159,7 @@ agent_runs (
     session_id  UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     user_query  TEXT NOT NULL,         -- the query that triggered the run
     plan        JSONB,                 -- planner output (subtasks)
-    subtask_io  JSONB,                 -- vLLM inputs/outputs per subtask
+    subtask_io  JSONB,                 -- local-model inputs/outputs per subtask
     answer      TEXT,                  -- writer output
     error       TEXT,                  -- non-null if the run failed
     duration_ms INTEGER,               -- wall-clock time of the run
@@ -160,10 +169,11 @@ agent_runs (
 
 `sessions` is the parent; both child tables reference it by `UUID` foreign key
 with `ON DELETE CASCADE`, so a session row must exist before its turns/runs are
-inserted. Indexes: `conversations(session_id, created_at)` and
+inserted. Indexes: `conversations(session_id, id)` and
 `agent_runs(session_id, created_at)` for reads, plus a GIN index on
-`agent_runs(plan)` for querying inside the JSONB. The canonical schema is
-`backend/db/init.sql`.
+`agent_runs(plan)` for querying inside the JSONB. (History is ordered by `id`,
+the monotonic insertion sequence, so it can't be scrambled by clock skew.) The
+canonical schema is `backend/db/init.sql`.
 
 ---
 
@@ -175,14 +185,15 @@ committed; `.env` is gitignored and a `.env.example` documents the keys.
 | Variable | Used by | Purpose |
 |----------|---------|---------|
 | `ANTHROPIC_API_KEY` | backend | Claude agent auth |
-| `HF_TOKEN` | vllm | gated model downloads |
 | `DATABASE_URL` | backend | `postgresql://admin:secret@db:5432/aiapp` |
-| `VLLM_URL` | backend | `http://vllm:8000/v1` |
+| `LLM_BASE_URL` | backend | `http://host.docker.internal:8080/v1` (host llama.cpp) |
+| `LLM_MODEL` | backend | model name sent in requests (arbitrary for llama.cpp, e.g. `local`) |
 | `PGADMIN_EMAIL` / `PGADMIN_PASSWORD` | pgadmin | pgAdmin login (Compose maps these to the container's `PGADMIN_DEFAULT_*`) |
 
-**Internal DNS:** containers reach each other by service name (`db`,
-`vllm`) over the Compose network — not `localhost`. The Postgres service is
-named `db` in `docker-compose.yml`.
+**Internal DNS:** containers reach each other by service name (e.g. `db`) over
+the Compose network — not `localhost`. The Postgres service is named `db` in
+`docker-compose.yml`. The llama.cpp server is **not** a Compose service (it runs
+on the host); the backend reaches it via `host.docker.internal`.
 
 ---
 
@@ -192,7 +203,7 @@ named `db` in `docker-compose.yml`.
 |---------|----------------|-----------|------------|
 | frontend (nginx) | 80 | 8080 | browser |
 | backend (FastAPI) | 3000 | 3000 | browser |
-| vllm | 8000 | 8000 | backend (+ curl debugging) |
+| llama.cpp (host) | — | 8080 | backend via `host.docker.internal` (+ curl debug) |
 | postgres | 5432 | 5432 | backend, pgAdmin |
 | pgadmin | 80 | 5050 | browser (operator) |
 
@@ -220,7 +231,7 @@ LocalHostAiProject/
 │   │   ├── orchestrator.py    ← chains the agents
 │   │   ├── planner.py         ← Claude planner
 │   │   ├── writer.py          ← Claude writer
-│   │   └── vllm_client.py     ← local model calls
+│   │   └── llm_client.py      ← local model calls (llama.cpp via openai lib)
 │   └── db/
 │       ├── init.sql           ← schema, mounted into postgres
 │       └── models.py          ← asyncpg pool + queries
@@ -238,10 +249,10 @@ Each layer is independently verifiable before the next is built.
 
 | # | Layer | Done when… |
 |---|-------|-----------|
-| 1 | `docker-compose.yml` + `.env.example` + `.gitignore` | `docker compose up` starts postgres/pgadmin/vllm |
-| 2 | `db/init.sql` | pgAdmin shows both tables |
+| 1 | `docker-compose.yml` + `.env.example` + `.gitignore` | `docker compose up` starts postgres/pgadmin |
+| 2 | `db/init.sql` | pgAdmin shows all three tables |
 | 3 | `db/models.py` | a script can insert + read a row |
-| 4 | `agents/vllm_client.py` | `curl`/script gets a completion from vLLM |
+| 4 | `agents/llm_client.py` (prereq: llama.cpp `llama-server` running on host) | `curl`/script gets a completion from the local server |
 | 5 | `CLAUDE.md` | agent persona + rules written |
 | 6 | `agents/planner.py`, `agents/writer.py` | each returns sane output standalone |
 | 7 | `agents/orchestrator.py` | a script runs full plan→generate→write |
@@ -252,8 +263,8 @@ Each layer is independently verifiable before the next is built.
 
 ## 9. Key Design Decisions
 
-- **Why split Claude vs vLLM?** Keep reasoning quality high (Claude) while
-  keeping per-query token cost and data exposure low (local vLLM for the bulk).
+- **Why split Claude vs a local LLM?** Keep reasoning quality high (Claude) while
+  keeping per-query token cost and data exposure low (local llama.cpp for the bulk).
 - **Why `CLAUDE.md` at runtime, not hardcoded prompts?** Single source of truth
   for agent behavior; editable without code changes; mounted as a volume so the
   container picks up edits on restart.
@@ -261,15 +272,19 @@ Each layer is independently verifiable before the next is built.
   unit-tested as plain Python, no HTTP/ASGI scaffolding.
 - **Why asyncpg pool over an ORM?** Thin, async-native, low overhead; the schema
   is small enough not to need an ORM.
-- **Why the `openai` library for vLLM (not OpenAI itself)?** vLLM exposes an
-  OpenAI-compatible API, so the `openai` library works as a thin, well-tested
-  client — less code than hand-rolling HTTP, with streaming/retries built in.
-  It is pointed at `http://vllm:8000/v1` (local only) with a dummy key; **no
-  OpenAI account, no ChatGPT, no cost, nothing leaves the machine.** Swap models
-  or hosts with one env var (`VLLM_URL`).
-- **The only paid/cloud dependency is Claude.** Generation runs locally on vLLM
-  at no per-token cost; the only external billed service is the Anthropic API,
-  which you already pay for.
+- **Why llama.cpp (not vLLM)?** vLLM is CUDA-only and this machine has an AMD
+  RX 9070 XT; llama.cpp's Vulkan backend uses that GPU reliably on Windows.
+  Because it runs on the host (Docker GPU passthrough isn't viable for AMD on
+  Windows), the backend reaches it via `host.docker.internal`.
+- **Why the `openai` library for the local LLM (not OpenAI itself)?** llama.cpp
+  exposes an OpenAI-compatible API, so the `openai` library works as a thin,
+  well-tested client — less code than hand-rolling HTTP, with retries built in.
+  It is pointed at `http://host.docker.internal:8080/v1` (local only) with a
+  dummy key; **no OpenAI account, no ChatGPT, no cost, nothing leaves the
+  machine.** Swap models or servers with one env var (`LLM_BASE_URL`).
+- **The only paid/cloud dependency is Claude.** Generation runs locally on
+  llama.cpp at no per-token cost; the only external billed service is the
+  Anthropic API, which you already pay for.
 
 ---
 
@@ -277,21 +292,21 @@ Each layer is independently verifiable before the next is built.
 
 | Failure | Detection | Response |
 |---------|-----------|----------|
-| vLLM not ready (model still loading) | connection refused / 503 | backend retries with backoff; `/health` reports degraded |
+| llama.cpp server not running / model loading | connection refused | backend retries with backoff; `/health` reports degraded |
 | Claude API error / rate limit | SDK exception | surface a clean error to UI; log; do not persist a partial run |
 | Planner returns non-JSON | `json.loads` raises | fallback: treat whole query as a single subtask |
 | Postgres unavailable at boot | pool creation fails | backend `depends_on` + retry loop in lifespan startup |
-| GPU absent | vLLM fails to start | document CPU/quantized fallback (`--quantization awq`) |
+| GPU / Vulkan unavailable | llama.cpp logs no Vulkan device, runs on CPU (slow) | use a smaller / more-quantized GGUF, or accept CPU speeds for dev |
 
 ---
 
 ## 11. Future Extensions
 
-- **Streaming:** `stream=True` on Claude + vLLM, `StreamingResponse` from FastAPI,
-  incremental render in UI.
+- **Streaming:** `stream=True` on Claude + llama.cpp, `StreamingResponse` from
+  FastAPI, incremental render in UI.
 - **More agents:** Researcher, Critic, Router — add a file in `agents/` and a role
   block in `CLAUDE.md`.
 - **Auth:** put the backend behind an API key or session auth before exposing.
 - **Observability:** structured logs + per-agent timing into `agent_runs`.
-- **Model routing:** Router agent picks Claude vs vLLM per subtask by difficulty.
+- **Model routing:** Router agent picks Claude vs local LLM per subtask by difficulty.
 ```
