@@ -1,0 +1,5 @@
+# Runtime dependencies for the backend.
+# (FastAPI / uvicorn / anthropic / openai get added in later build layers.)
+
+asyncpg==0.31.0        # async PostgreSQL driver + connection pool
+python-dotenv==1.2.2   # load .env for local (non-Docker) runs

@@ -1,0 +1,102 @@
+"""
+Tests for db/models.py against a live PostgreSQL container.
+
+These are integration tests: they exercise real queries and real schema
+constraints (FK, CHECK, cascade, JSONB round-trip). The DB must be running
+(`docker compose up -d db`). Connection is env-driven via conftest.
+"""
+
+from __future__ import annotations
+
+import uuid
+
+import asyncpg
+import pytest
+
+from db import models
+
+
+async def test_create_session_returns_valid_uuid(pool):
+    sid = await models.create_session(title="hello")
+    try:
+        # Returned value parses as a UUID and the row is fetchable.
+        uuid.UUID(sid)
+        row = await models.get_session(sid)
+        assert row is not None
+        assert row["title"] == "hello"
+    finally:
+        await models.delete_session(sid)
+
+
+async def test_get_or_create_is_insert_if_missing(pool):
+    # Passing a brand-new id creates the row; passing it again is a no-op.
+    new_id = str(uuid.uuid4())
+    returned = await models.get_or_create_session(new_id)
+    try:
+        assert returned == new_id
+        assert await models.get_session(new_id) is not None
+        # Second call must not raise (ON CONFLICT DO NOTHING).
+        again = await models.get_or_create_session(new_id)
+        assert again == new_id
+    finally:
+        await models.delete_session(new_id)
+
+
+async def test_add_message_and_history_order(session_id):
+    await models.add_message(session_id, "user", "first")
+    await models.add_message(session_id, "assistant", "second")
+    await models.add_message(session_id, "user", "third")
+
+    history = await models.get_history(session_id)
+    assert [(m["role"], m["content"]) for m in history] == [
+        ("user", "first"),
+        ("assistant", "second"),
+        ("user", "third"),
+    ]
+
+
+async def test_fk_rejects_message_for_missing_session(pool):
+    ghost = str(uuid.uuid4())  # no such session row
+    with pytest.raises(asyncpg.ForeignKeyViolationError):
+        await models.add_message(ghost, "user", "orphan")
+
+
+async def test_check_rejects_invalid_role(session_id):
+    with pytest.raises(asyncpg.CheckViolationError):
+        await models.add_message(session_id, "robot", "nope")
+
+
+async def test_agent_run_jsonb_roundtrip(session_id):
+    plan = [{"task": "add", "agent": "vllm"}, {"task": "summarize", "agent": "vllm"}]
+    subtask_io = {"add": {"in": "2+2", "out": "4"}}
+
+    run_id = await models.create_agent_run(
+        session_id,
+        "what is 2+2 then summarize",
+        plan=plan,
+        subtask_io=subtask_io,
+        answer="4",
+        duration_ms=42,
+    )
+    run = await models.get_agent_run(run_id)
+    assert run is not None
+    # JSONB came back as native Python objects, not strings.
+    assert run["plan"] == plan
+    assert run["subtask_io"] == subtask_io
+    assert run["answer"] == "4"
+    assert run["duration_ms"] == 42
+    assert run["error"] is None
+
+
+async def test_cascade_delete_removes_children(pool):
+    sid = await models.create_session(title="cascade")
+    await models.add_message(sid, "user", "x")
+    await models.create_agent_run(sid, "q", plan=[{"task": "t", "agent": "vllm"}])
+
+    assert len(await models.get_history(sid)) == 1
+
+    await models.delete_session(sid)
+
+    # Children are gone with the parent.
+    assert await models.get_session(sid) is None
+    assert await models.get_history(sid) == []
