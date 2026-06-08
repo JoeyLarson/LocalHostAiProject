@@ -17,7 +17,10 @@ pgdata/
 pgadmin_data/
 
 # Editor / OS
-.vscode/
+# Ignore .vscode except the shared task config (settings.json holds a local
+# DB password, so it stays ignored).
+.vscode/*
+!.vscode/tasks.json
 .idea/
 .DS_Store
 Thumbs.db
