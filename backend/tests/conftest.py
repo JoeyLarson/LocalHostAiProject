@@ -21,10 +21,14 @@ load_dotenv(find_dotenv())
 
 def _host_database_url() -> str:
     """Build a host-side DATABASE_URL from POSTGRES_* env vars.
-    Honors an explicit DATABASE_URL if one is already set."""
-    explicit = os.environ.get("DATABASE_URL")
-    if explicit:
-        return explicit
+
+    Deliberately does NOT reuse the app's DATABASE_URL: that points at the
+    Docker-internal 'db' host (e.g. postgresql://...@db:5432/...), which is
+    unreachable from the host machine where these tests run. To override the
+    test connection explicitly, set TEST_DATABASE_URL instead."""
+    override = os.environ.get("TEST_DATABASE_URL")
+    if override:
+        return override
     user = os.environ.get("POSTGRES_USER", "admin")
     password = os.environ.get("POSTGRES_PASSWORD", "secret")
     db = os.environ.get("POSTGRES_DB", "aiapp")

@@ -13,6 +13,7 @@ close_db_pool() once at shutdown. Everything in between uses the shared pool.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from typing import Any, Optional
@@ -21,6 +22,8 @@ import asyncpg
 
 # Module-level singleton pool. None until init_db_pool() is called.
 _pool: Optional[asyncpg.Pool] = None
+# Guards pool creation so concurrent first callers can't each build a pool.
+_pool_lock = asyncio.Lock()
 
 
 # --------------------------------------------------------------------------- #
@@ -49,15 +52,19 @@ async def _init_connection(conn: asyncpg.Connection) -> None:
 
 
 async def init_db_pool(dsn: Optional[str] = None) -> asyncpg.Pool:
-    """Create the shared pool (idempotent). Returns the pool."""
+    """Create the shared pool (idempotent, concurrency-safe). Returns the pool."""
     global _pool
     if _pool is None:
-        _pool = await asyncpg.create_pool(
-            dsn or _database_url(),
-            min_size=1,
-            max_size=10,
-            init=_init_connection,
-        )
+        # Double-checked locking: the outer check avoids lock contention on the
+        # common path; the inner check ensures only the first caller builds it.
+        async with _pool_lock:
+            if _pool is None:
+                _pool = await asyncpg.create_pool(
+                    dsn or _database_url(),
+                    min_size=1,
+                    max_size=10,
+                    init=_init_connection,
+                )
     return _pool
 
 
@@ -142,11 +149,15 @@ async def add_message(session_id: str, role: str, content: str) -> int:
 
 async def get_history(session_id: str) -> list[dict[str, Any]]:
     """Return all message turns for a session in chronological order.
-    Orders by (created_at, id) so same-timestamp inserts stay stable."""
+
+    Orders by `id` (the monotonic BIGSERIAL insertion sequence), not by
+    `created_at`: within a session, insertion order IS conversation order, and
+    `id` can never invert — whereas a wall-clock timestamp can go backwards under
+    clock skew/NTP adjustment, which would scramble the transcript."""
     pool = get_pool()
     rows = await pool.fetch(
         "SELECT role, content, created_at FROM conversations "
-        "WHERE session_id = $1::uuid ORDER BY created_at, id",
+        "WHERE session_id = $1::uuid ORDER BY id",
         session_id,
     )
     return [dict(r) for r in rows]

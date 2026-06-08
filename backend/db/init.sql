@@ -31,9 +31,10 @@ CREATE TABLE IF NOT EXISTS conversations (
     created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Fast history reads: all turns for a session in chronological order.
-CREATE INDEX IF NOT EXISTS idx_conversations_session_created
-    ON conversations (session_id, created_at);
+-- Fast history reads: all turns for a session in insertion (chronological)
+-- order. Indexed on (session_id, id) to match `ORDER BY id` in get_history.
+CREATE INDEX IF NOT EXISTS idx_conversations_session_id
+    ON conversations (session_id, id);
 
 -- -----------------------------------------------------------------------------
 -- agent_runs: one row per orchestrator invocation.
@@ -74,6 +75,24 @@ CREATE TRIGGER trg_sessions_touch
     BEFORE UPDATE ON sessions
     FOR EACH ROW
     EXECUTE FUNCTION touch_updated_at();
+
+-- Bump a session's updated_at whenever a new message is added to it, so
+-- updated_at reflects "last activity" (for sorting recent threads) and not
+-- just direct edits. Enforced here at the DB layer so it holds no matter which
+-- code path inserts a message.
+CREATE OR REPLACE FUNCTION touch_session_on_message()
+RETURNS TRIGGER AS $$
+BEGIN
+    UPDATE sessions SET updated_at = NOW() WHERE id = NEW.session_id;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_conversations_touch_session ON conversations;
+CREATE TRIGGER trg_conversations_touch_session
+    AFTER INSERT ON conversations
+    FOR EACH ROW
+    EXECUTE FUNCTION touch_session_on_message();
 
 -- -----------------------------------------------------------------------------
 -- Smoke-test seed (optional). Lets you confirm the schema works in pgAdmin

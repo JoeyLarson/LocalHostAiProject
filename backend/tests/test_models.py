@@ -55,6 +55,15 @@ async def test_add_message_and_history_order(session_id):
     ]
 
 
+async def test_adding_message_bumps_session_updated_at(session_id):
+    before = (await models.get_session(session_id))["updated_at"]
+    # add_message runs in a later transaction, so NOW() advances; the AFTER
+    # INSERT trigger on conversations should bump the parent session.
+    await models.add_message(session_id, "user", "ping")
+    after = (await models.get_session(session_id))["updated_at"]
+    assert after > before
+
+
 async def test_fk_rejects_message_for_missing_session(pool):
     ghost = str(uuid.uuid4())  # no such session row
     with pytest.raises(asyncpg.ForeignKeyViolationError):
@@ -90,12 +99,12 @@ async def test_agent_run_jsonb_roundtrip(session_id):
 
 async def test_cascade_delete_removes_children(pool):
     sid = await models.create_session(title="cascade")
-    await models.add_message(sid, "user", "x")
-    await models.create_agent_run(sid, "q", plan=[{"task": "t", "agent": "vllm"}])
-
-    assert len(await models.get_history(sid)) == 1
-
-    await models.delete_session(sid)
+    try:
+        await models.add_message(sid, "user", "x")
+        await models.create_agent_run(sid, "q", plan=[{"task": "t", "agent": "vllm"}])
+        assert len(await models.get_history(sid)) == 1
+    finally:
+        await models.delete_session(sid)
 
     # Children are gone with the parent.
     assert await models.get_session(sid) is None
