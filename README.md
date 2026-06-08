@@ -45,8 +45,25 @@ docker compose down -v      # stop + WIPE data (re-runs init.sql next time)
 | llama.cpp (host) | <http://localhost:8080> |
 | pgAdmin | <http://localhost:5050> |
 
-> Frontend and backend come online in later build layers. The llama.cpp server
-> runs natively on the host (not in Compose) so it can use the GPU.
+> Frontend and backend come online in later build layers.
+
+## Why the LLM server isn't in Docker
+
+This project is **containerized by design** — every component is a Docker Compose
+service so the stack is reproducible and easy to scale — with **one deliberate
+exception: the llama.cpp server runs natively on the host.**
+
+The reason is hardware: this machine has an **AMD Radeon RX 9070 XT**, and
+**Docker on Windows can't pass an AMD GPU into a container.** GPU access inside
+WSL2 containers works for NVIDIA (CUDA) but not for this AMD card (no ROCm WSL2
+support for RDNA4; no Vulkan compute for containers). A containerized llama.cpp
+would run **CPU-only and slow**. Running `llama-server` natively lets its Vulkan
+backend use the GPU.
+
+The backend (in Docker) reaches it via `host.docker.internal`. Because the URL is
+just the `LLM_BASE_URL` env var, the design stays portable: on an NVIDIA host the
+LLM can become a normal GPU container with a one-line change. See
+[ARCHITECTURE.md §2.5](ARCHITECTURE.md).
 
 ## Documentation
 
