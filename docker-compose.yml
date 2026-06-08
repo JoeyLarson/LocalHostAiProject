@@ -2,7 +2,8 @@
 # docker-compose.yml
 #
 # Stage 1: database layer only — PostgreSQL + pgAdmin.
-# vLLM and the FastAPI backend get added in later build layers.
+# The FastAPI backend gets added in a later build layer. The local LLM
+# (llama.cpp) runs natively on the host, not as a Compose service.
 #
 #   docker compose up -d        # start
 #   docker compose logs -f db   # watch postgres

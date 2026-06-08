@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     session_id    UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     user_query    TEXT NOT NULL,            -- the query that triggered the run
     plan          JSONB,                    -- planner agent output (subtasks)
-    subtask_io    JSONB,                    -- vLLM inputs/outputs per subtask
+    subtask_io    JSONB,                    -- local-model inputs/outputs per subtask
     answer        TEXT,                     -- writer agent final answer
     error         TEXT,                     -- non-null if the run failed
     duration_ms   INTEGER,                  -- wall-clock time of the run
