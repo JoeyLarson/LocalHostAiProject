@@ -11,13 +11,13 @@ This file is read in two contexts:
 **LocalHostAiProject** is a locally-hosted, full-stack AI application.
 
 - A browser UI talks to a **FastAPI** backend over HTTP.
-- The backend orchestrates two **Claude agents** (Planner, Writer) for reasoning and a **local llama.cpp model server** for bulk generation.
+- The backend orchestrates a **local llama.cpp model server** acting as Planner, Generator, and Writer.
 - State is persisted in **PostgreSQL** (managed via pgAdmin).
 - Most services run in **Docker Compose**; the llama.cpp server runs natively on the host (for GPU access).
 
-**Two-tier inference is the core design:**
-- Claude (Anthropic API) handles reasoning: planning, routing, synthesis.
-- llama.cpp (local GPU via Vulkan; e.g. a Mistral-7B GGUF) handles bulk/parallel subtask generation — no cost, nothing leaves the machine.
+**Fully local — one model, multiple roles (the core design):**
+- A single local llama.cpp model (GPU via Vulkan; `Qwen2.5-14B-Instruct` GGUF) plays every role — Planner, Generator, Writer — via role-specific prompts.
+- **No cloud, no API keys, no per-query cost, nothing leaves the machine.**
 
 Repo: https://github.com/JoeyLarson/LocalHostAiProject.git  
 Status: greenfield; DB layer (build-order layers 1–3) implemented.
@@ -30,8 +30,8 @@ Status: greenfield; DB layer (build-order layers 1–3) implemented.
 |-------|-----------|
 | Frontend | Plain HTML + vanilla JS, served by nginx |
 | Backend | Python 3.11, FastAPI, Uvicorn, Pydantic |
-| Agents | `anthropic` SDK, model `claude-sonnet-4-6` |
-| Local LLM | llama.cpp `llama-server` (Vulkan), OpenAI-compatible API, runs on host |
+| Agents | the local model via `llm_client.py` — no cloud SDK |
+| Local LLM | llama.cpp `llama-server` (Vulkan) on host; model `Qwen2.5-14B-Instruct` (GGUF Q4_K_M) |
 | LLM client | `openai` Python library pointed at `LLM_BASE_URL` (`http://host.docker.internal:8080/v1`) |
 | Database | PostgreSQL 16, `asyncpg` connection pool |
 | DB admin | pgAdmin 4 |
@@ -56,8 +56,8 @@ LocalHostAiProject/
 │   ├── agents/
 │   │   ├── __init__.py
 │   │   ├── orchestrator.py        ← chains agents
-│   │   ├── planner.py             ← Claude planner agent
-│   │   ├── writer.py              ← Claude writer agent
+│   │   ├── planner.py             ← Planner agent (local LLM)
+│   │   ├── writer.py              ← Writer agent (local LLM)
 │   │   └── llm_client.py          ← local model calls (llama.cpp)
 │   └── db/
 │       ├── init.sql               ← schema (mounted into postgres container)
@@ -127,7 +127,7 @@ Build and verify each layer before starting the next. See ARCHITECTURE.md §8 fo
 - **Agents:** both Planner and Writer load this file at runtime and inject it as the base system prompt. Keep agent logic in `agents/`; keep HTTP in `main.py`.
 - **Orchestrator:** must be testable as plain Python with no HTTP/ASGI setup.
 - **Docker:** containers refer to each other by service name (`db`, `backend`) — never `localhost`. The Postgres service is named `db` in `docker-compose.yml`. The llama.cpp server runs on the host, reached via `host.docker.internal`.
-- **Error handling:** Claude API errors and local-LLM errors must be caught and surfaced cleanly; never persist a partial agent run.
+- **Error handling:** local-LLM errors (connection refused, timeouts) must be caught and surfaced cleanly; never persist a partial agent run.
 
 ---
 
