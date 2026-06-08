@@ -1,0 +1,11 @@
+# Normalize line endings: store everything as LF in the repo, check out as-is.
+# Silences the "LF will be replaced by CRLF" warning on Windows.
+* text=auto eol=lf
+
+# Treat known binary types as binary (never line-ending converted).
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.gif  binary
+*.ico  binary
+*.pdf  binary
