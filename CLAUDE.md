@@ -124,7 +124,7 @@ Build and verify each layer before starting the next. See ARCHITECTURE.md §8 fo
 - **Config:** all secrets and URLs via environment variables. Never hardcode credentials. Follow `.env.example`.
 - **Agents:** both Planner and Writer load this file at runtime and inject it as the base system prompt. Keep agent logic in `agents/`; keep HTTP in `main.py`.
 - **Orchestrator:** must be testable as plain Python with no HTTP/ASGI setup.
-- **Docker:** containers refer to each other by service name (`postgres`, `vllm`, `backend`) — never `localhost`.
+- **Docker:** containers refer to each other by service name (`db`, `vllm`, `backend`) — never `localhost`. The Postgres service is named `db` in `docker-compose.yml`.
 - **Error handling:** Claude API errors and vLLM errors must be caught and surfaced cleanly; never persist a partial agent run.
 
 ---
@@ -151,9 +151,17 @@ Returns liveness status; checks DB + vLLM reachability.
 ## Data Model (summary)
 
 ```sql
-conversations (id, session_id, role, content, created_at)
-agent_runs    (id, session_id, plan JSONB, answer, created_at)
+sessions      (id UUID PK, title, created_at, updated_at)
+conversations (id, session_id UUID→sessions, role, content, created_at)
+agent_runs    (id, session_id UUID→sessions, user_query, plan JSONB,
+               subtask_io JSONB, answer, error, duration_ms, created_at)
 ```
+
+`sessions` is the parent table: both `conversations.session_id` and
+`agent_runs.session_id` are `UUID` foreign keys referencing `sessions(id)` with
+`ON DELETE CASCADE`. **A `sessions` row must exist before** inserting any
+conversation or agent_run for that session. The canonical schema lives in
+[`backend/db/init.sql`](backend/db/init.sql) — treat it as the source of truth.
 
 Index on `conversations(session_id, created_at)` for history reads.
 

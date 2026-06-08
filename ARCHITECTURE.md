@@ -31,7 +31,7 @@ Docker.
                          │                         │
             ┌────────────▼──────────┐   ┌──────────▼───────────┐
             │ PostgreSQL  :5432     │   │ vLLM OpenAI API :8000 │
-            │ (container: postgres) │   │ (container: vllm)     │
+            │ (service: db)         │   │ (container: vllm)     │
             └────────────▲──────────┘   └──────────────────────┘
                          │
             ┌────────────┴──────────┐
@@ -108,7 +108,8 @@ Claude decides *what* to do; vLLM does the *volume* work cheaply and privately.
 
 ```
 1. Browser POSTs {message, session_id?} to /chat
-2. FastAPI validates with Pydantic; mints session_id if absent
+2. FastAPI validates with Pydantic; mints session_id if absent and ensures a
+   `sessions` row exists (insert-if-missing) before any child rows are written
 3. Orchestrator.run(query):
      a. Planner (Claude) reads CLAUDE.md → returns subtasks JSON
      b. asyncio.gather → vLLM generates each subtask result in parallel
@@ -126,26 +127,43 @@ local calls. Expect the two Claude round-trips to dominate wall-clock time.
 ## 4. Data Model
 
 ```sql
--- One row per message in a conversation
-conversations (
-    id          SERIAL PRIMARY KEY,
-    session_id  TEXT NOT NULL,
-    role        TEXT NOT NULL,         -- 'user' | 'assistant'
-    content     TEXT NOT NULL,
-    created_at  TIMESTAMPTZ DEFAULT NOW()
+-- Parent table: one row per conversation thread.
+sessions (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    title       TEXT,                  -- optional human label
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()   -- bumped by trigger
 )
 
--- One row per orchestrator invocation (audit/debug of agent behavior)
+-- One row per message turn (user or assistant).
+conversations (
+    id          BIGSERIAL PRIMARY KEY,
+    session_id  UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    role        TEXT NOT NULL,         -- CHECK: 'user' | 'assistant'
+    content     TEXT NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+)
+
+-- One row per orchestrator invocation (audit/debug of agent behavior).
 agent_runs (
-    id          SERIAL PRIMARY KEY,
-    session_id  TEXT NOT NULL,
-    plan        JSONB,                 -- planner output
+    id          BIGSERIAL PRIMARY KEY,
+    session_id  UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    user_query  TEXT NOT NULL,         -- the query that triggered the run
+    plan        JSONB,                 -- planner output (subtasks)
+    subtask_io  JSONB,                 -- vLLM inputs/outputs per subtask
     answer      TEXT,                  -- writer output
-    created_at  TIMESTAMPTZ DEFAULT NOW()
+    error       TEXT,                  -- non-null if the run failed
+    duration_ms INTEGER,               -- wall-clock time of the run
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 )
 ```
 
-Index `conversations(session_id, created_at)` for history reads.
+`sessions` is the parent; both child tables reference it by `UUID` foreign key
+with `ON DELETE CASCADE`, so a session row must exist before its turns/runs are
+inserted. Indexes: `conversations(session_id, created_at)` and
+`agent_runs(session_id, created_at)` for reads, plus a GIN index on
+`agent_runs(plan)` for querying inside the JSONB. The canonical schema is
+`backend/db/init.sql`.
 
 ---
 
@@ -158,12 +176,13 @@ committed; `.env` is gitignored and a `.env.example` documents the keys.
 |----------|---------|---------|
 | `ANTHROPIC_API_KEY` | backend | Claude agent auth |
 | `HF_TOKEN` | vllm | gated model downloads |
-| `DATABASE_URL` | backend | `postgresql://admin:secret@postgres:5432/aiapp` |
+| `DATABASE_URL` | backend | `postgresql://admin:secret@db:5432/aiapp` |
 | `VLLM_URL` | backend | `http://vllm:8000/v1` |
-| `PGADMIN_DEFAULT_EMAIL` / `_PASSWORD` | pgadmin | pgAdmin login |
+| `PGADMIN_EMAIL` / `PGADMIN_PASSWORD` | pgadmin | pgAdmin login (Compose maps these to the container's `PGADMIN_DEFAULT_*`) |
 
-**Internal DNS:** containers reach each other by service name (`postgres`,
-`vllm`) over the Compose network — not `localhost`.
+**Internal DNS:** containers reach each other by service name (`db`,
+`vllm`) over the Compose network — not `localhost`. The Postgres service is
+named `db` in `docker-compose.yml`.
 
 ---
 
