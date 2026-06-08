@@ -1,14 +1,15 @@
 # LocalHostAiProject
 
-A locally-hosted, full-stack AI application. A browser UI talks to a **FastAPI**
-backend that orchestrates two **Claude agents** (Planner, Writer) for reasoning
-and a **local llama.cpp model server** for bulk generation, persisting state in
-**PostgreSQL** (managed via **pgAdmin**). Most services run in Docker Compose;
-the llama.cpp server runs natively on the host so it can use the GPU.
+A **fully local**, full-stack AI application. A browser UI talks to a **FastAPI**
+backend that orchestrates a single **local llama.cpp model server** acting as
+Planner, Generator, and Writer, persisting state in **PostgreSQL** (managed via
+**pgAdmin**). Most services run in Docker Compose; the llama.cpp server runs
+natively on the host so it can use the GPU.
 
-**Two-tier inference is the core idea:** Claude (cloud) decides *what* to do;
-llama.cpp (local GPU via Vulkan) does the *volume* work cheaply and privately.
-The only paid/cloud dependency is the Anthropic API.
+**One local model, multiple roles:** the same model (GPU via Vulkan;
+`Qwen2.5-14B-Instruct`) plans a query, generates the subtask results, and writes
+the final answer. **No cloud, no API keys, no per-query cost — nothing leaves the
+machine.**
 
 ## Status
 

@@ -1,16 +1,17 @@
 # Architecture — LocalHostAiProject
 
-A full-stack, locally-hosted AI application. A browser UI talks to a FastAPI
-backend, which orchestrates **Claude-based agents** (the reasoning layer) and a
-**local llama.cpp model server** (the bulk-generation layer, GPU-accelerated via
-Vulkan), persisting state in **PostgreSQL** managed via **pgAdmin**. The project
-is **containerized by design** (every component is a Docker Compose service) with
-**one deliberate exception: the llama.cpp server runs natively on the host** so it
-can use the AMD GPU — Docker on Windows cannot pass an AMD GPU into a container
-(see §2.5).
+A full-stack, **fully local** AI application. A browser UI talks to a FastAPI
+backend, which orchestrates a single **local llama.cpp model server**
+(GPU-accelerated via Vulkan) acting in multiple roles — Planner, Generator, and
+Writer — and persists state in **PostgreSQL** managed via **pgAdmin**. **Nothing
+leaves the machine and there is no per-query cost** — there are no cloud APIs. The
+project is **containerized by design** (every component is a Docker Compose
+service) with **one deliberate exception: the llama.cpp server runs natively on
+the host** so it can use the AMD GPU — Docker on Windows cannot pass an AMD GPU
+into a container (see §2.5).
 
 - **Repo:** https://github.com/JoeyLarson/LocalHostAiProject.git
-- **Status:** greenfield; database layer (build-order layers 1–3) implemented.
+- **Status:** greenfield; database layer + local-LLM client (build-order layers 1–4) implemented.
 
 ---
 
@@ -25,9 +26,9 @@ can use the AMD GPU — Docker on Windows cannot pass an AMD GPU into a containe
 ┌────────────────────────────────────────────────────────────┐
 │  FastAPI Backend            (container: backend  :3000)      │
 │                                                              │
-│   main.py ──► Orchestrator ──► Planner Agent  (Claude)       │
-│                   │        └──► Writer Agent   (Claude)       │
-│                   │                                          │
+│   main.py ──► Orchestrator ──► Planner   (local LLM)         │
+│                   │        ├──► Generator (local LLM)        │
+│                   │        └──► Writer    (local LLM)         │
 │                   ├──► LLM client  ────────────────┐         │
 │                   └──► DB layer (asyncpg)           │         │
 └───────────────────────┬─────────────────────────┬──┴────────┘
@@ -35,22 +36,28 @@ can use the AMD GPU — Docker on Windows cannot pass an AMD GPU into a containe
             ┌────────────▼──────────┐   ┌──────────▼───────────┐
             │ PostgreSQL  :5432     │   │ llama.cpp     :8080   │
             │ (service: db)         │   │ (host, Vulkan/AMD GPU)│
-            └────────────▲──────────┘   └──────────────────────┘
-                         │
+            └────────────▲──────────┘   │ Planner/Gen/Writer    │
+                         │              └──────────────────────┘
             ┌────────────┴──────────┐
-            │ pgAdmin  :5050        │   ┌──────────────────────┐
-            │ (container: pgadmin)  │   │  Anthropic API (cloud)│◄── Claude agents
-            └───────────────────────┘   └──────────────────────┘
+            │ pgAdmin  :5050        │      No cloud APIs —
+            │ (container: pgadmin)  │      100% local, $0/query
+            └───────────────────────┘
 ```
 
-**Two-tier inference is the core design idea:**
+**One local model, multiple roles — the core design idea:**
 
-| Tier | Runs on | Used for | Cost |
-|------|---------|----------|------|
-| **Reasoning** | Claude (Anthropic API) | Planning, routing, synthesis, critique | Per-token, cloud |
-| **Generation** | llama.cpp (local GPU, Vulkan) | Bulk/parallel subtask generation | Free after hardware |
+A single llama.cpp model (on the GPU) plays every role via role-specific prompts.
+The orchestrator decomposes a query, fans the subtasks out to the same model, then
+synthesizes the results.
 
-Claude decides *what* to do; llama.cpp does the *volume* work cheaply and privately.
+| Role | Runs on | Does | Cost |
+|------|---------|------|------|
+| **Planner** | llama.cpp (local GPU) | Decompose the query into subtasks (JSON) | Free |
+| **Generator** | llama.cpp (local GPU) | Execute each subtask | Free |
+| **Writer** | llama.cpp (local GPU) | Synthesize subtask results into the answer | Free |
+
+Everything runs on local hardware: **no cloud, no API keys, no per-query cost,
+nothing leaves the machine.**
 
 ---
 
@@ -72,16 +79,21 @@ Claude decides *what* to do; llama.cpp does the *volume* work cheaply and privat
   - `GET /health` — liveness probe (checks DB + LLM server reachability).
 
 ### 2.3 Agent Orchestrator
-- **Responsibility:** the control flow that chains agents. Pure Python, no HTTP.
+- **Responsibility:** the control flow that chains the roles. Pure Python, no HTTP.
 - **Flow:** `plan → fan-out to local LLM → synthesize`. Testable in isolation
   with a plain script before any HTTP exists.
 
-### 2.4 Claude Agents (Planner, Writer)
-- **Tech:** `anthropic` SDK, model `claude-sonnet-4-6`.
+### 2.4 Agents (Planner, Writer)
+- **Tech:** the local llama.cpp model via `llm_client.py` (the `openai` library
+  pointed at `LLM_BASE_URL`). No cloud SDK.
 - **Shared context:** both load `CLAUDE.md` at runtime and inject it into the
-  system prompt, plus a role-specific suffix.
+  system prompt, plus a role-specific suffix — same file, different role.
 - **Planner:** query → JSON list of subtasks `[{"task","agent"}]`.
 - **Writer:** query + subtask results → final markdown answer.
+- **Note:** Planner and Writer call the *same* local model as the generator —
+  only the prompt differs. A smaller model produces less reliable JSON than a
+  frontier model, so the Planner has a non-JSON fallback (§10); a larger local
+  model (14B) improves planning/synthesis quality at no extra cost.
 
 ### 2.5 Local Model (llama.cpp)
 - **Tech:** `llama.cpp`'s `llama-server` with the **Vulkan** backend, serving an
@@ -92,7 +104,7 @@ Claude decides *what* to do; llama.cpp does the *volume* work cheaply and privat
   GPU access in WSL2 containers works for NVIDIA/CUDA but not for this AMD
   RX 9070 XT: ROCm has no WSL2 support for RDNA4, and Vulkan compute isn't
   available to containers there. A containerized llama.cpp would fall back to
-  **CPU-only — slow for a 7B model** (single-digit tokens/sec). Running
+  **CPU-only — slow** (single-digit tokens/sec for a 14B model). Running
   `llama-server` natively lets its Vulkan backend use the GPU. The Dockerized
   backend reaches it via `http://host.docker.internal:8080/v1`. *(On an NVIDIA
   host it could be a normal GPU container; `LLM_BASE_URL` makes that swap a
@@ -105,10 +117,11 @@ Claude decides *what* to do; llama.cpp does the *volume* work cheaply and privat
 - **Why llama.cpp (not vLLM)?** vLLM is CUDA-only; this machine has an AMD
   RX 9070 XT. llama.cpp's Vulkan backend is the reliable way to use that GPU on
   Windows. The client code is identical either way — only the server + URL change.
-- **Default model:** a GGUF instruct model, e.g.
-  `Mistral-7B-Instruct` quantized to `Q4_K_M` (good size/quality balance).
-- **Responsibility:** execute each planner subtask, run in parallel via
-  `asyncio.gather`.
+- **Default model:** `Qwen2.5-14B-Instruct` (GGUF, `Q4_K_M`, ~9 GB) — a 14B
+  instruct model that fits the 16 GB VRAM and reasons well enough to plan and
+  synthesize, not just generate. Swap via the `llama-server -m` flag.
+- **Responsibility:** serve all three roles (Planner, Generator, Writer). Subtask
+  generation runs in parallel via `asyncio.gather`.
 
 ### 2.6 PostgreSQL
 - **Tech:** `postgres:16`, accessed via `asyncpg` connection pool.
@@ -128,16 +141,17 @@ Claude decides *what* to do; llama.cpp does the *volume* work cheaply and privat
 2. FastAPI validates with Pydantic; mints session_id if absent and ensures a
    `sessions` row exists (insert-if-missing) before any child rows are written
 3. Orchestrator.run(query):
-     a. Planner (Claude) reads CLAUDE.md → returns subtasks JSON
+     a. Planner (local LLM) reads CLAUDE.md → returns subtasks JSON
      b. asyncio.gather → local LLM generates each subtask result in parallel
-     c. Writer (Claude) reads CLAUDE.md → synthesizes final answer
+     c. Writer (local LLM) reads CLAUDE.md → synthesizes final answer
 4. DB layer persists: user turn, agent_run (plan+answer), assistant turn
 5. FastAPI returns {plan, answer, session_id}
 6. Browser renders plan + answer, stores session_id
 ```
 
-**Latency note:** steps 3a and 3c are sequential cloud calls; 3b is parallel
-local calls. Expect the two Claude round-trips to dominate wall-clock time.
+**Latency note:** every step runs on the local GPU. 3a and 3c are sequential;
+3b runs subtasks in parallel. Total latency scales with how many tokens the local
+model generates across the three stages.
 
 ---
 
@@ -188,11 +202,11 @@ canonical schema is `backend/db/init.sql`.
 ## 5. Configuration & Secrets
 
 All config flows through environment variables (12-factor). Nothing secret is
-committed; `.env` is gitignored and a `.env.example` documents the keys.
+committed; `.env` is gitignored and a `.env.example` documents the keys. (There
+are no cloud credentials — the stack is fully local.)
 
 | Variable | Used by | Purpose |
 |----------|---------|---------|
-| `ANTHROPIC_API_KEY` | backend | Claude agent auth |
 | `DATABASE_URL` | backend | `postgresql://admin:secret@db:5432/aiapp` |
 | `LLM_BASE_URL` | backend | `http://host.docker.internal:8080/v1` (host llama.cpp) |
 | `LLM_MODEL` | backend | model name sent in requests (arbitrary for llama.cpp, e.g. `local`) |
@@ -236,9 +250,9 @@ LocalHostAiProject/
 │   ├── main.py                ← FastAPI app + routes
 │   ├── agents/
 │   │   ├── __init__.py
-│   │   ├── orchestrator.py    ← chains the agents
-│   │   ├── planner.py         ← Claude planner
-│   │   ├── writer.py          ← Claude writer
+│   │   ├── orchestrator.py    ← chains the roles
+│   │   ├── planner.py         ← Planner agent (local LLM)
+│   │   ├── writer.py          ← Writer agent (local LLM)
 │   │   └── llm_client.py      ← local model calls (llama.cpp via openai lib)
 │   └── db/
 │       ├── init.sql           ← schema, mounted into postgres
@@ -261,9 +275,9 @@ Each layer is independently verifiable before the next is built.
 | 1 | `docker-compose.yml` + `.env.example` + `.gitignore` | ✅ done | `docker compose up` starts postgres/pgadmin |
 | 2 | `db/init.sql` | ✅ done | pgAdmin shows all three tables |
 | 3 | `db/models.py` | ✅ done (PR #1) | 8 integration tests pass; script inserts + reads |
-| 4 | `agents/llm_client.py` (prereq: local LLM server reachable) | ✅ done | 3 probe tests pass against live llama.cpp (109 tok/s on GPU) |
+| 4 | `agents/llm_client.py` (prereq: local LLM server reachable) | ✅ done | 3 probe tests pass against live llama.cpp on the GPU |
 | 5 | `CLAUDE.md` | ✅ done | agent persona + rules written |
-| 6 | `agents/planner.py`, `agents/writer.py` | 🔜 next | each returns sane output standalone |
+| 6 | `agents/planner.py`, `agents/writer.py` | 🔜 next | each returns sane output standalone (via the local LLM) |
 | 7 | `agents/orchestrator.py` | ⬜ not started | a script runs full plan→generate→write |
 | 8 | `backend/main.py` + `Dockerfile` | ⬜ not started | `POST /chat` works end-to-end |
 | 9 | `frontend/` | ⬜ not started | browser round-trips a query |
@@ -272,11 +286,19 @@ Each layer is independently verifiable before the next is built.
 
 ## 9. Key Design Decisions
 
-- **Why split Claude vs a local LLM?** Keep reasoning quality high (Claude) while
-  keeping per-query token cost and data exposure low (local llama.cpp for the bulk).
+- **Why fully local (no Claude / no cloud)?** Zero per-query cost, complete
+  privacy (nothing leaves the machine), and it works offline. The tradeoff is
+  lower reasoning quality than a frontier model — mitigated by a capable local
+  model (14B) and a Planner JSON fallback. Because the client is
+  OpenAI-compatible, a cloud model *could* be reintroduced later by changing
+  `LLM_BASE_URL` alone, if higher quality is ever worth a per-token cost.
+- **Why one model in multiple roles?** Simplicity and cost: the same llama.cpp
+  server plans, generates, and synthesizes via role-specific prompts. The
+  decompose → fan-out → synthesize pattern improves output even on a single model.
 - **Why `CLAUDE.md` at runtime, not hardcoded prompts?** Single source of truth
   for agent behavior; editable without code changes; mounted as a volume so the
-  container picks up edits on restart.
+  container picks up edits on restart. (The filename is also the convention the
+  Claude Code coding agent reads — it serves both purposes.)
 - **Why orchestrator separate from FastAPI?** Lets the whole agent pipeline be
   unit-tested as plain Python, no HTTP/ASGI scaffolding.
 - **Why asyncpg pool over an ORM?** Thin, async-native, low overhead; the schema
@@ -285,15 +307,9 @@ Each layer is independently verifiable before the next is built.
   RX 9070 XT; llama.cpp's Vulkan backend uses that GPU reliably on Windows.
   Because it runs on the host (Docker GPU passthrough isn't viable for AMD on
   Windows), the backend reaches it via `host.docker.internal`.
-- **Why the `openai` library for the local LLM (not OpenAI itself)?** llama.cpp
-  exposes an OpenAI-compatible API, so the `openai` library works as a thin,
-  well-tested client — less code than hand-rolling HTTP, with retries built in.
-  It is pointed at `http://host.docker.internal:8080/v1` (local only) with a
-  dummy key; **no OpenAI account, no ChatGPT, no cost, nothing leaves the
-  machine.** Swap models or servers with one env var (`LLM_BASE_URL`).
-- **The only paid/cloud dependency is Claude.** Generation runs locally on
-  llama.cpp at no per-token cost; the only external billed service is the
-  Anthropic API, which you already pay for.
+- **Why the `openai` library (not raw HTTP)?** llama.cpp exposes an
+  OpenAI-compatible API, so the `openai` library is a thin, well-tested client —
+  pointed at a local URL with a dummy key. No OpenAI account, no cost.
 
 ---
 
@@ -302,8 +318,8 @@ Each layer is independently verifiable before the next is built.
 | Failure | Detection | Response |
 |---------|-----------|----------|
 | llama.cpp server not running / model loading | connection refused | backend retries with backoff; `/health` reports degraded |
-| Claude API error / rate limit | SDK exception | surface a clean error to UI; log; do not persist a partial run |
-| Planner returns non-JSON | `json.loads` raises | fallback: treat whole query as a single subtask |
+| Local LLM error / timeout | client exception | surface a clean error to the UI; log; do not persist a partial run |
+| Planner returns non-JSON | `json.loads` raises | fallback: treat the whole query as a single subtask |
 | Postgres unavailable at boot | pool creation fails | backend `depends_on` + retry loop in lifespan startup |
 | GPU / Vulkan unavailable | llama.cpp logs no Vulkan device, runs on CPU (slow) | use a smaller / more-quantized GGUF, or accept CPU speeds for dev |
 
@@ -311,11 +327,13 @@ Each layer is independently verifiable before the next is built.
 
 ## 11. Future Extensions
 
-- **Streaming:** `stream=True` on Claude + llama.cpp, `StreamingResponse` from
-  FastAPI, incremental render in UI.
+- **Streaming:** `stream=True` on the local model, `StreamingResponse` from
+  FastAPI, incremental render in the UI.
 - **More agents:** Researcher, Critic, Router — add a file in `agents/` and a role
   block in `CLAUDE.md`.
 - **Auth:** put the backend behind an API key or session auth before exposing.
 - **Observability:** structured logs + per-agent timing into `agent_runs`.
-- **Model routing:** Router agent picks Claude vs local LLM per subtask by difficulty.
+- **Hybrid / model routing (optional):** reintroduce a cloud model (e.g. Claude)
+  for hard subtasks via `LLM_BASE_URL`, or a Router agent that picks per subtask
+  by difficulty — at the cost of per-token billing and data leaving the machine.
 ```
