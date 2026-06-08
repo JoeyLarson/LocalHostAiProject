@@ -3,9 +3,11 @@
 A full-stack, locally-hosted AI application. A browser UI talks to a FastAPI
 backend, which orchestrates **Claude-based agents** (the reasoning layer) and a
 **local llama.cpp model server** (the bulk-generation layer, GPU-accelerated via
-Vulkan), persisting state in **PostgreSQL** managed via **pgAdmin**. Most services
-run in Docker; the llama.cpp server runs **natively on the host** so it can use
-the GPU (see §2.5).
+Vulkan), persisting state in **PostgreSQL** managed via **pgAdmin**. The project
+is **containerized by design** (every component is a Docker Compose service) with
+**one deliberate exception: the llama.cpp server runs natively on the host** so it
+can use the AMD GPU — Docker on Windows cannot pass an AMD GPU into a container
+(see §2.5).
 
 - **Repo:** https://github.com/JoeyLarson/LocalHostAiProject.git
 - **Status:** greenfield; database layer (build-order layers 1–3) implemented.
@@ -84,11 +86,17 @@ Claude decides *what* to do; llama.cpp does the *volume* work cheaply and privat
 ### 2.5 Local Model (llama.cpp)
 - **Tech:** `llama.cpp`'s `llama-server` with the **Vulkan** backend, serving an
   OpenAI-compatible HTTP API on `:8080`.
-- **Runs on the host, not in Docker.** GPU passthrough to containers is not
-  viable for AMD on Windows (it would require ROCm-in-WSL2, unsupported for
-  consumer/RDNA cards). Vulkan rides the standard graphics driver, so running
-  `llama-server` natively lets it use the GPU. The Dockerized backend reaches it
-  via `http://host.docker.internal:8080/v1`.
+- **Runs on the host — the one component NOT containerized, and why.** Every
+  other service is a Docker Compose container; the local LLM is the deliberate
+  exception because **Docker on Windows cannot pass an AMD GPU into a container.**
+  GPU access in WSL2 containers works for NVIDIA/CUDA but not for this AMD
+  RX 9070 XT: ROCm has no WSL2 support for RDNA4, and Vulkan compute isn't
+  available to containers there. A containerized llama.cpp would fall back to
+  **CPU-only — slow for a 7B model** (single-digit tokens/sec). Running
+  `llama-server` natively lets its Vulkan backend use the GPU. The Dockerized
+  backend reaches it via `http://host.docker.internal:8080/v1`. *(On an NVIDIA
+  host it could be a normal GPU container; `LLM_BASE_URL` makes that swap a
+  one-liner, so the design stays portable.)*
 - **Client:** the backend uses the **`openai` Python library purely as a local
   HTTP client**, with `base_url` set to the URL above and a throwaway `api_key`.
   **This does NOT use OpenAI/ChatGPT, requires no OpenAI account, and costs
@@ -246,18 +254,19 @@ LocalHostAiProject/
 ## 8. Build Order (agentic coding)
 
 Each layer is independently verifiable before the next is built.
+**Status legend:** ✅ done · 🔜 next · ⬜ not started.
 
-| # | Layer | Done when… |
-|---|-------|-----------|
-| 1 | `docker-compose.yml` + `.env.example` + `.gitignore` | `docker compose up` starts postgres/pgadmin |
-| 2 | `db/init.sql` | pgAdmin shows all three tables |
-| 3 | `db/models.py` | a script can insert + read a row |
-| 4 | `agents/llm_client.py` (prereq: llama.cpp `llama-server` running on host) | `curl`/script gets a completion from the local server |
-| 5 | `CLAUDE.md` | agent persona + rules written |
-| 6 | `agents/planner.py`, `agents/writer.py` | each returns sane output standalone |
-| 7 | `agents/orchestrator.py` | a script runs full plan→generate→write |
-| 8 | `backend/main.py` + `Dockerfile` | `POST /chat` works end-to-end |
-| 9 | `frontend/` | browser round-trips a query |
+| # | Layer | Status | Verified by |
+|---|-------|--------|-------------|
+| 1 | `docker-compose.yml` + `.env.example` + `.gitignore` | ✅ done | `docker compose up` starts postgres/pgadmin |
+| 2 | `db/init.sql` | ✅ done | pgAdmin shows all three tables |
+| 3 | `db/models.py` | ✅ done (PR #1) | 8 integration tests pass; script inserts + reads |
+| 4 | `agents/llm_client.py` (prereq: local LLM server reachable) | 🔜 next | `curl`/script gets a completion from the local server |
+| 5 | `CLAUDE.md` | ✅ done | agent persona + rules written |
+| 6 | `agents/planner.py`, `agents/writer.py` | ⬜ not started | each returns sane output standalone |
+| 7 | `agents/orchestrator.py` | ⬜ not started | a script runs full plan→generate→write |
+| 8 | `backend/main.py` + `Dockerfile` | ⬜ not started | `POST /chat` works end-to-end |
+| 9 | `frontend/` | ⬜ not started | browser round-trips a query |
 
 ---
 
