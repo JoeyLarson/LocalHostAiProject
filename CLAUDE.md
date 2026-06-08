@@ -1,0 +1,196 @@
+# CLAUDE.md — LocalHostAiProject
+
+This file is read in two contexts:
+1. **Claude Code (agentic coding):** loaded automatically each session to brief the coding agent on project structure, conventions, and build order.
+2. **Runtime agents (Planner, Writer):** injected as the base system prompt at the start of every orchestrator invocation, before a role-specific suffix is appended.
+
+---
+
+## Project Overview
+
+**LocalHostAiProject** is a locally-hosted, full-stack AI application.
+
+- A browser UI talks to a **FastAPI** backend over HTTP.
+- The backend orchestrates two **Claude agents** (Planner, Writer) for reasoning and a **local vLLM model** for bulk generation.
+- State is persisted in **PostgreSQL** (managed via pgAdmin).
+- Every service except the browser runs in **Docker Compose**.
+
+**Two-tier inference is the core design:**
+- Claude (Anthropic API) handles reasoning: planning, routing, synthesis.
+- vLLM (local GPU, Mistral-7B) handles bulk/parallel subtask generation — no cost, nothing leaves the machine.
+
+Repo: https://github.com/JoeyLarson/LocalHostAiProject.git  
+Status: greenfield
+
+---
+
+## Stack
+
+| Layer | Technology |
+|-------|-----------|
+| Frontend | Plain HTML + vanilla JS, served by nginx |
+| Backend | Python 3.11, FastAPI, Uvicorn, Pydantic |
+| Agents | `anthropic` SDK, model `claude-sonnet-4-6` |
+| Local LLM | vLLM (`vllm/vllm-openai`), OpenAI-compatible API |
+| vLLM client | `openai` Python library pointed at `http://vllm:8000/v1` |
+| Database | PostgreSQL 16, `asyncpg` connection pool |
+| DB admin | pgAdmin 4 |
+| Orchestration | Docker Compose |
+
+---
+
+## Repository Layout
+
+```
+LocalHostAiProject/
+├── CLAUDE.md                      ← this file
+├── ARCHITECTURE.md
+├── README.md
+├── docker-compose.yml
+├── .env.example
+├── .gitignore
+├── backend/
+│   ├── Dockerfile
+│   ├── requirements.txt
+│   ├── main.py                    ← FastAPI app + routes
+│   ├── agents/
+│   │   ├── __init__.py
+│   │   ├── orchestrator.py        ← chains agents
+│   │   ├── planner.py             ← Claude planner agent
+│   │   ├── writer.py              ← Claude writer agent
+│   │   └── vllm_client.py         ← local model calls
+│   └── db/
+│       ├── init.sql               ← schema (mounted into postgres container)
+│       └── models.py              ← asyncpg pool + queries
+└── frontend/
+    ├── Dockerfile                 ← nginx static serve
+    ├── index.html
+    └── app.js
+```
+
+---
+
+## Environment & Running
+
+**Start all services:**
+```bash
+cp .env.example .env   # fill in secrets
+docker compose up
+```
+
+**Service URLs (local):**
+- Frontend: http://localhost:8080
+- Backend API: http://localhost:3000
+- vLLM: http://localhost:8000
+- pgAdmin: http://localhost:5050
+
+**Health check:**
+```bash
+curl http://localhost:3000/health
+```
+
+**Run backend locally (outside Docker) for development:**
+```bash
+cd backend
+pip install -r requirements.txt
+uvicorn main:app --reload --port 3000
+```
+
+---
+
+## Build Order
+
+Build and verify each layer before starting the next. See ARCHITECTURE.md §8 for the full table.
+
+1. `docker-compose.yml` + `.env.example` + `.gitignore` — `docker compose up` starts postgres/pgadmin/vllm
+2. `db/init.sql` — pgAdmin shows both tables (`conversations`, `agent_runs`)
+3. `db/models.py` — a standalone script can insert and read a row
+4. `agents/vllm_client.py` — curl/script gets a completion from vLLM
+5. **`CLAUDE.md`** — agent persona and rules written (this file)
+6. `agents/planner.py`, `agents/writer.py` — each returns sane output standalone
+7. `agents/orchestrator.py` — a standalone script runs full plan → generate → write
+8. `backend/main.py` + `Dockerfile` — `POST /chat` works end-to-end
+9. `frontend/` — browser round-trips a query
+
+---
+
+## Coding Conventions
+
+- **Python:** 3.11+. Use `async`/`await` throughout the backend — no blocking I/O on the event loop.
+- **Pydantic:** use for all FastAPI request/response models.
+- **asyncpg:** use the connection pool from `db/models.py`; do not open raw connections elsewhere.
+- **vLLM client:** always use the `openai` library pointed at `VLLM_URL`. Never hardcode `http://vllm:8000`.
+- **No ORM:** raw SQL via asyncpg only. Schema lives in `db/init.sql`.
+- **Config:** all secrets and URLs via environment variables. Never hardcode credentials. Follow `.env.example`.
+- **Agents:** both Planner and Writer load this file at runtime and inject it as the base system prompt. Keep agent logic in `agents/`; keep HTTP in `main.py`.
+- **Orchestrator:** must be testable as plain Python with no HTTP/ASGI setup.
+- **Docker:** containers refer to each other by service name (`postgres`, `vllm`, `backend`) — never `localhost`.
+- **Error handling:** Claude API errors and vLLM errors must be caught and surfaced cleanly; never persist a partial agent run.
+
+---
+
+## Key API Contracts
+
+**POST /chat**
+```json
+// Request
+{ "message": "string", "session_id": "string (optional)" }
+
+// Response
+{ "plan": [...], "answer": "string", "session_id": "string" }
+```
+
+**GET /history/{session_id}**  
+Returns stored conversation turns for a session.
+
+**GET /health**  
+Returns liveness status; checks DB + vLLM reachability.
+
+---
+
+## Data Model (summary)
+
+```sql
+conversations (id, session_id, role, content, created_at)
+agent_runs    (id, session_id, plan JSONB, answer, created_at)
+```
+
+Index on `conversations(session_id, created_at)` for history reads.
+
+---
+
+## Agent Behavior (runtime system prompt content)
+
+> The following applies when this file is loaded by the Planner or Writer agent at runtime.
+
+You are an AI agent inside LocalHostAiProject, a locally-hosted AI orchestration system.
+
+**Your role is determined by a suffix appended after this file.** Read that suffix carefully — it defines whether you are the Planner or Writer for this invocation.
+
+**Planner behavior:**
+- Input: a user query string.
+- Output: a JSON array of subtasks, each `{"task": "...", "agent": "vllm"}`.
+- Be concise and specific. Each subtask should be independently executable by the vLLM model.
+- Return only valid JSON. No prose before or after.
+
+**Writer behavior:**
+- Input: the original user query + the results of each subtask.
+- Output: a final markdown answer synthesizing all subtask results.
+- Be accurate. Do not invent information not present in the subtask results.
+- Format clearly for rendering in a browser UI.
+
+**Both agents:**
+- Do not make assumptions about data outside what is provided in context.
+- Do not call external APIs or services — you have no tool access at runtime.
+- If the input is malformed or insufficient, return a clear error message rather than guessing.
+
+---
+
+## What NOT to Do
+
+- Do not add an ORM — asyncpg + raw SQL is intentional.
+- Do not use `localhost` in Docker networking — use service names.
+- Do not hardcode model names or API URLs — use environment variables.
+- Do not commit `.env` — only `.env.example`.
+- Do not add synchronous blocking calls inside async FastAPI route handlers.
+- Do not merge partial or failed agent runs into the database.
