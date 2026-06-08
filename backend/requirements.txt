@@ -3,3 +3,4 @@
 
 asyncpg==0.31.0        # async PostgreSQL driver + connection pool
 python-dotenv==1.2.2   # load .env for local (non-Docker) runs
+openai==2.41.0         # OpenAI-compatible client for the local llama.cpp server

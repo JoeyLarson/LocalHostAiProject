@@ -1,17 +1,18 @@
 """
-Shared pytest fixtures + test DB wiring.
+Shared pytest fixtures + test wiring.
 
 These tests run on the HOST machine (not inside Docker), so they connect to
-PostgreSQL through the published host port. We derive DATABASE_URL from the
-project's .env at runtime — so whatever POSTGRES_PORT the developer set
-(e.g. 5433 to avoid a native-Postgres collision) is picked up automatically.
-Nothing here hardcodes the port.
+PostgreSQL through the published host port and to the llama.cpp server on
+localhost. Connection details are derived from the project's .env at runtime,
+so whatever ports the developer set (e.g. POSTGRES_PORT=5433, llama.cpp on 8081)
+are picked up automatically. Nothing here hardcodes them as the only option.
 """
 
 from __future__ import annotations
 
 import os
 
+import pytest
 import pytest_asyncio
 from dotenv import find_dotenv, load_dotenv
 
@@ -36,10 +37,26 @@ def _host_database_url() -> str:
     return f"postgresql://{user}:{password}@localhost:{port}/{db}"
 
 
-# Ensure models._database_url() resolves to the host connection for tests.
-os.environ["DATABASE_URL"] = _host_database_url()
+def _host_llm_base_url() -> str:
+    """Base URL for the local llama.cpp server, as reached from the HOST.
 
-from db import models  # noqa: E402  (import after env is set)
+    The app's LLM_BASE_URL targets host.docker.internal (for the backend
+    container); from the host we use localhost. Override with TEST_LLM_BASE_URL."""
+    override = os.environ.get("TEST_LLM_BASE_URL")
+    if override:
+        return override
+    url = os.environ.get("LLM_BASE_URL")
+    if url:
+        return url.replace("host.docker.internal", "localhost")
+    return "http://localhost:8081/v1"
+
+
+# Point the modules' env-readers at the host-reachable endpoints for tests.
+os.environ["DATABASE_URL"] = _host_database_url()
+os.environ["LLM_BASE_URL"] = _host_llm_base_url()
+
+from agents import llm_client  # noqa: E402  (import after env is set)
+from db import models  # noqa: E402
 
 
 @pytest_asyncio.fixture
@@ -61,3 +78,16 @@ async def session_id(pool):
         yield sid
     finally:
         await models.delete_session(sid)
+
+
+@pytest_asyncio.fixture
+async def llm():
+    """Provide the llm_client, skipping the test if the local llama.cpp server
+    isn't reachable (it's a host-run prerequisite, not always up)."""
+    if not await llm_client.health():
+        await llm_client.close()
+        pytest.skip("local llama.cpp server not reachable at LLM_BASE_URL")
+    try:
+        yield llm_client
+    finally:
+        await llm_client.close()

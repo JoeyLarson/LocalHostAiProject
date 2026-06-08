@@ -261,9 +261,9 @@ Each layer is independently verifiable before the next is built.
 | 1 | `docker-compose.yml` + `.env.example` + `.gitignore` | ✅ done | `docker compose up` starts postgres/pgadmin |
 | 2 | `db/init.sql` | ✅ done | pgAdmin shows all three tables |
 | 3 | `db/models.py` | ✅ done (PR #1) | 8 integration tests pass; script inserts + reads |
-| 4 | `agents/llm_client.py` (prereq: local LLM server reachable) | 🔜 next | `curl`/script gets a completion from the local server |
+| 4 | `agents/llm_client.py` (prereq: local LLM server reachable) | ✅ done | 3 probe tests pass against live llama.cpp (109 tok/s on GPU) |
 | 5 | `CLAUDE.md` | ✅ done | agent persona + rules written |
-| 6 | `agents/planner.py`, `agents/writer.py` | ⬜ not started | each returns sane output standalone |
+| 6 | `agents/planner.py`, `agents/writer.py` | 🔜 next | each returns sane output standalone |
 | 7 | `agents/orchestrator.py` | ⬜ not started | a script runs full plan→generate→write |
 | 8 | `backend/main.py` + `Dockerfile` | ⬜ not started | `POST /chat` works end-to-end |
 | 9 | `frontend/` | ⬜ not started | browser round-trips a query |
