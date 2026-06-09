@@ -83,6 +83,18 @@ def get_pool() -> asyncpg.Pool:
     return _pool
 
 
+async def ping() -> bool:
+    """True if the database answers a trivial query through the pool.
+
+    Used by the /health endpoint. Returns False (never raises) if the pool isn't
+    initialized or the database is unreachable, so health checks degrade
+    gracefully instead of erroring."""
+    try:
+        return await get_pool().fetchval("SELECT 1") == 1
+    except Exception:
+        return False
+
+
 # --------------------------------------------------------------------------- #
 # sessions
 # --------------------------------------------------------------------------- #

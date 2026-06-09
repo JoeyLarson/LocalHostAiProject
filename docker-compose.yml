@@ -1,9 +1,9 @@
 # =============================================================================
 # docker-compose.yml
 #
-# Stage 1: database layer only — PostgreSQL + pgAdmin.
-# The FastAPI backend gets added in a later build layer. The local LLM
-# (llama.cpp) runs natively on the host, not as a Compose service.
+# Services: PostgreSQL + pgAdmin + the FastAPI backend.
+# The local LLM (llama.cpp) runs natively on the HOST, not as a Compose service,
+# so it can use the GPU; the backend reaches it via host.docker.internal.
 #
 #   docker compose up -d        # start
 #   docker compose logs -f db   # watch postgres
@@ -46,6 +46,32 @@ services:
       - "${PGADMIN_PORT:-5050}:80"
     volumes:
       - pgadmin_data:/var/lib/pgadmin
+    depends_on:
+      db:
+        condition: service_healthy
+
+  backend:
+    build: ./backend
+    container_name: localai-backend
+    restart: unless-stopped
+    environment:
+      # Inside the Compose network Postgres is the "db" service on its internal
+      # port 5432 (NOT the host-mapped POSTGRES_PORT).
+      DATABASE_URL: postgresql://${POSTGRES_USER:-admin}:${POSTGRES_PASSWORD:-secret}@db:5432/${POSTGRES_DB:-aiapp}
+      # The llama.cpp server runs on the host; reach it via host.docker.internal.
+      LLM_BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:8081/v1}
+      LLM_MODEL: ${LLM_MODEL:-local}
+      # CLAUDE.md is mounted (below), not baked into the image.
+      CLAUDE_MD_PATH: /app/CLAUDE.md
+    ports:
+      - "${BACKEND_PORT:-3000}:3000"
+    volumes:
+      # Mount the repo-root CLAUDE.md so the agents load it at runtime and pick
+      # up edits on restart (ARCHITECTURE.md §9).
+      - ./CLAUDE.md:/app/CLAUDE.md:ro
+    extra_hosts:
+      # Lets host.docker.internal resolve on Linux too (no-op on Docker Desktop).
+      - "host.docker.internal:host-gateway"
     depends_on:
       db:
         condition: service_healthy

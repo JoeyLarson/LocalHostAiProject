@@ -1,6 +1,7 @@
 # Runtime dependencies for the backend.
-# (FastAPI / uvicorn / anthropic / openai get added in later build layers.)
 
-asyncpg==0.31.0        # async PostgreSQL driver + connection pool
-python-dotenv==1.2.2   # load .env for local (non-Docker) runs
-openai==2.41.0         # OpenAI-compatible client for the local llama.cpp server
+fastapi==0.115.6              # ASGI web framework + Pydantic models
+uvicorn[standard]==0.34.0     # ASGI server that runs the FastAPI app
+asyncpg==0.31.0               # async PostgreSQL driver + connection pool
+python-dotenv==1.2.2          # load .env for local (non-Docker) runs
+openai==2.41.0                # OpenAI-compatible client for the local llama.cpp server

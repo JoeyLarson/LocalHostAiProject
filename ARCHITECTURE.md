@@ -11,7 +11,7 @@ the host** so it can use the AMD GPU — Docker on Windows cannot pass an AMD GP
 into a container (see §2.5).
 
 - **Repo:** https://github.com/JoeyLarson/LocalHostAiProject.git
-- **Status:** greenfield; database layer + local-LLM client + Planner/Writer agents + orchestrator (build-order layers 1–7) implemented.
+- **Status:** greenfield; database layer + local-LLM client + Planner/Writer agents + orchestrator + FastAPI backend (build-order layers 1–8) implemented.
 
 ---
 
@@ -279,8 +279,8 @@ Each layer is independently verifiable before the next is built.
 | 5 | `CLAUDE.md` | ✅ done | agent persona + rules written |
 | 6 | `agents/planner.py`, `agents/writer.py` | ✅ done | 16 tests pass (14 unit + 2 live probes); each returns sane output standalone via the local LLM |
 | 7 | `agents/orchestrator.py` | ✅ done | 6 tests pass (5 unit + 1 live); a script runs full plan→generate→write |
-| 8 | `backend/main.py` + `Dockerfile` | 🔜 next | `POST /chat` works end-to-end |
-| 9 | `frontend/` | ⬜ not started | browser round-trips a query |
+| 8 | `backend/main.py` + `Dockerfile` | ✅ done | 7 endpoint tests pass; `POST /chat` verified end-to-end in Docker (DB + host LLM) |
+| 9 | `frontend/` | 🔜 next | browser round-trips a query |
 
 ---
 
