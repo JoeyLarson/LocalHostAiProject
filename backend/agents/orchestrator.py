@@ -1,0 +1,107 @@
+"""
+agents/orchestrator.py — the control flow that chains the agent roles.
+
+Pure Python, no HTTP/ASGI (CLAUDE.md "Orchestrator"): this is testable as a
+plain script and is what `POST /chat` (build layer 8) will call. The flow is
+plan -> fan-out -> write (ARCHITECTURE.md §3):
+
+    1. Planner  (local LLM) decomposes the query into subtasks.
+    2. Generator(local LLM) executes every subtask — in PARALLEL via
+       asyncio.gather; output order matches plan order.
+    3. Writer   (local LLM) synthesizes the subtask results into the answer.
+
+It returns an `OrchestratorResult` whose fields map 1:1 onto the `agent_runs`
+columns (plan, subtask_io, answer, duration_ms), so layer 8 can persist it
+directly. On a hard failure (e.g. the local LLM is unreachable) it raises
+`OrchestratorError` with a clean message and returns NOTHING partial — the
+caller surfaces the error and must not persist a partial run
+(CLAUDE.md "Error handling", ARCHITECTURE.md §10).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from dataclasses import asdict, dataclass
+
+from . import llm_client, planner, writer
+
+# The Generator role is just the local model executing one subtask. Unlike the
+# Planner/Writer it has no CLAUDE.md persona to load — a short, focused
+# instruction keeps each subtask answer self-contained.
+_GENERATOR_SYSTEM = (
+    "You are executing one subtask of a larger query. Answer the subtask "
+    "directly, concisely, and factually. Do not restate the task; just provide "
+    "its result."
+)
+
+
+class OrchestratorError(RuntimeError):
+    """Raised when the agent pipeline fails (e.g. local LLM unreachable)."""
+
+
+@dataclass
+class OrchestratorResult:
+    """Outcome of one orchestrator run. Field names match `agent_runs` columns."""
+
+    plan: list[dict[str, str]]
+    subtask_io: list[dict[str, str]]
+    answer: str
+    duration_ms: int
+
+    def as_dict(self) -> dict:
+        return asdict(self)
+
+
+async def _run_subtasks(
+    plan: list[dict[str, str]], *, max_tokens: int
+) -> list[dict[str, str]]:
+    """Execute every subtask on the local model in parallel.
+
+    asyncio.gather preserves input order, so the returned subtask_io list lines
+    up with `plan` index-for-index regardless of which finished first.
+    """
+
+    async def _one(sub: dict[str, str]) -> dict[str, str]:
+        result = await llm_client.generate(
+            sub["task"],
+            system=_GENERATOR_SYSTEM,
+            max_tokens=max_tokens,
+            temperature=0.2,
+        )
+        return {"task": sub["task"], "result": result}
+
+    return list(await asyncio.gather(*(_one(s) for s in plan)))
+
+
+async def run(
+    query: str,
+    *,
+    plan_max_tokens: int = 512,
+    subtask_max_tokens: int = 512,
+    write_max_tokens: int = 1024,
+) -> OrchestratorResult:
+    """Run the full plan -> fan-out -> write pipeline for one user query.
+
+    Raises ValueError on an empty query (caller error) and OrchestratorError on
+    any pipeline/LLM failure (so the caller can surface it cleanly without
+    persisting a partial run).
+    """
+    if not query or not query.strip():
+        raise ValueError("orchestrator.run: query must be a non-empty string")
+
+    start = time.perf_counter()
+    try:
+        plan = await planner.plan(query, max_tokens=plan_max_tokens)
+        subtask_io = await _run_subtasks(plan, max_tokens=subtask_max_tokens)
+        answer = await writer.write(query, subtask_io, max_tokens=write_max_tokens)
+    except Exception as exc:  # LLM connection refused / timeout / unexpected
+        raise OrchestratorError(f"agent pipeline failed: {exc}") from exc
+
+    duration_ms = int((time.perf_counter() - start) * 1000)
+    return OrchestratorResult(
+        plan=plan,
+        subtask_io=subtask_io,
+        answer=answer,
+        duration_ms=duration_ms,
+    )
