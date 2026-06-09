@@ -13,10 +13,12 @@ machine.**
 
 ## Status
 
-Greenfield. **Stage 1** is in place: the database layer (`db` + `pgadmin`).
-The backend, agents, and frontend are built in later layers (the local llama.cpp
-server runs on the host) — see
-the build order in [ARCHITECTURE.md](ARCHITECTURE.md#8-build-order-agentic-coding).
+Greenfield. **Build-order layers 1–8 are in place:** the database layer
+(`db` + `pgadmin`), the local-LLM client, the Planner/Writer agents, the
+orchestrator, and the **FastAPI backend** — `POST /chat` works end-to-end
+(browser → backend → local model → Postgres). Only the **frontend** (layer 9)
+remains. The local llama.cpp server runs on the host — see the build order in
+[ARCHITECTURE.md](ARCHITECTURE.md#8-build-order-agentic-coding).
 
 ## Quickstart
 
