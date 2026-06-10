@@ -11,7 +11,7 @@ the host** so it can use the AMD GPU — Docker on Windows cannot pass an AMD GP
 into a container (see §2.5).
 
 - **Repo:** https://github.com/JoeyLarson/LocalHostAiProject.git
-- **Status:** greenfield; database layer + local-LLM client + Planner/Writer agents + orchestrator + FastAPI backend (build-order layers 1–8) implemented.
+- **Status:** all build-order layers (1–9) implemented — DB, local-LLM client, Planner/Writer agents, orchestrator, FastAPI backend, and the browser frontend. The app round-trips a query end-to-end.
 
 ---
 
@@ -34,7 +34,7 @@ into a container (see §2.5).
 └───────────────────────┬─────────────────────────┬──┴────────┘
                          │                         │ host.docker.internal
             ┌────────────▼──────────┐   ┌──────────▼───────────┐
-            │ PostgreSQL  :5432     │   │ llama.cpp     :8080   │
+            │ PostgreSQL  :5432     │   │ llama.cpp     :8081   │
             │ (service: db)         │   │ (host, Vulkan/AMD GPU)│
             └────────────▲──────────┘   │ Planner/Gen/Writer    │
                          │              └──────────────────────┘
@@ -97,7 +97,7 @@ nothing leaves the machine.**
 
 ### 2.5 Local Model (llama.cpp)
 - **Tech:** `llama.cpp`'s `llama-server` with the **Vulkan** backend, serving an
-  OpenAI-compatible HTTP API on `:8080`.
+  OpenAI-compatible HTTP API on `:8081`.
 - **Runs on the host — the one component NOT containerized, and why.** Every
   other service is a Docker Compose container; the local LLM is the deliberate
   exception because **Docker on Windows cannot pass an AMD GPU into a container.**
@@ -106,7 +106,7 @@ nothing leaves the machine.**
   available to containers there. A containerized llama.cpp would fall back to
   **CPU-only — slow** (single-digit tokens/sec for a 14B model). Running
   `llama-server` natively lets its Vulkan backend use the GPU. The Dockerized
-  backend reaches it via `http://host.docker.internal:8080/v1`. *(On an NVIDIA
+  backend reaches it via `http://host.docker.internal:8081/v1`. *(On an NVIDIA
   host it could be a normal GPU container; `LLM_BASE_URL` makes that swap a
   one-liner, so the design stays portable.)*
 - **Client:** the backend uses the **`openai` Python library purely as a local
@@ -208,7 +208,7 @@ are no cloud credentials — the stack is fully local.)
 | Variable | Used by | Purpose |
 |----------|---------|---------|
 | `DATABASE_URL` | backend | `postgresql://admin:secret@db:5432/aiapp` |
-| `LLM_BASE_URL` | backend | `http://host.docker.internal:8080/v1` (host llama.cpp) |
+| `LLM_BASE_URL` | backend | `http://host.docker.internal:8081/v1` (host llama.cpp) |
 | `LLM_MODEL` | backend | model name sent in requests (arbitrary for llama.cpp, e.g. `local`) |
 | `PGADMIN_EMAIL` / `PGADMIN_PASSWORD` | pgadmin | pgAdmin login (Compose maps these to the container's `PGADMIN_DEFAULT_*`) |
 
@@ -225,9 +225,21 @@ on the host); the backend reaches it via `host.docker.internal`.
 |---------|----------------|-----------|------------|
 | frontend (nginx) | 80 | 8080 | browser |
 | backend (FastAPI) | 3000 | 3000 | browser |
-| llama.cpp (host) | — | 8080 | backend via `host.docker.internal` (+ curl debug) |
+| llama.cpp (host) | — | 8081 | backend via `host.docker.internal` (+ curl debug) |
 | postgres | 5432 | 5432 | backend, pgAdmin |
 | pgadmin | 80 | 5050 | browser (operator) |
+
+These host ports are the **committed defaults** — they're collision-free, so a
+fresh clone runs with no changes. Note that **llama.cpp uses 8081, not its native
+8080**, deliberately: the frontend already publishes on 8080, and both bind a host
+port, so they'd otherwise clash. Every host port is overridable via `.env`
+(`FRONTEND_PORT`, `BACKEND_PORT`, `POSTGRES_PORT`, `PGADMIN_PORT`) or, for the LLM,
+`LLM_BASE_URL`.
+
+> **This developer's machine** overrides `FRONTEND_PORT=8090` and
+> `POSTGRES_PORT=5433` in its `.env` because a native Apache (8080) and a native
+> Postgres (5432) already occupy those defaults. The container-internal ports are
+> unchanged, so nothing else moves. On a clean machine you need no overrides.
 
 In production you'd drop most host port mappings and keep only the frontend +
 backend public.
@@ -280,7 +292,7 @@ Each layer is independently verifiable before the next is built.
 | 6 | `agents/planner.py`, `agents/writer.py` | ✅ done | 16 tests pass (14 unit + 2 live probes); each returns sane output standalone via the local LLM |
 | 7 | `agents/orchestrator.py` | ✅ done | 6 tests pass (5 unit + 1 live); a script runs full plan→generate→write |
 | 8 | `backend/main.py` + `Dockerfile` | ✅ done | 7 endpoint tests pass; `POST /chat` verified end-to-end in Docker (DB + host LLM) |
-| 9 | `frontend/` | 🔜 next | browser round-trips a query |
+| 9 | `frontend/` | ✅ done | browser round-trips a query end-to-end; chat switcher + auto-titles; ad-blocker-resilient |
 
 ---
 

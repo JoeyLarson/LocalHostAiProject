@@ -13,11 +13,12 @@ machine.**
 
 ## Status
 
-Greenfield. **Build-order layers 1–8 are in place:** the database layer
+**All build-order layers (1–9) are in place** and the app round-trips a query
+end-to-end (browser → backend → local model → Postgres): the database layer
 (`db` + `pgadmin`), the local-LLM client, the Planner/Writer agents, the
-orchestrator, and the **FastAPI backend** — `POST /chat` works end-to-end
-(browser → backend → local model → Postgres). Only the **frontend** (layer 9)
-remains. The local llama.cpp server runs on the host — see the build order in
+orchestrator, the **FastAPI backend**, and the **browser frontend** (chat UI with
+a past-chat switcher and auto-generated titles). The local llama.cpp server runs
+on the host — see the build order in
 [ARCHITECTURE.md](ARCHITECTURE.md#8-build-order-agentic-coding).
 
 ## Quickstart
@@ -45,10 +46,20 @@ docker compose down -v      # stop + WIPE data (re-runs init.sql next time)
 |---------|-----|
 | Frontend | <http://localhost:8080> |
 | Backend API | <http://localhost:3000> |
-| llama.cpp (host) | <http://localhost:8080> |
+| llama.cpp (host) | <http://localhost:8081> |
 | pgAdmin | <http://localhost:5050> |
 
-> Frontend and backend come online in later build layers.
+> **Ports.** The committed defaults above work out of the box on a clean machine
+> and don't collide. Note that **llama.cpp runs on 8081, not its native 8080**, on
+> purpose — the frontend already uses 8080, and the two would otherwise clash on
+> the host. Every port is overridable in `.env` (`FRONTEND_PORT`, `BACKEND_PORT`,
+> `POSTGRES_PORT`, `PGADMIN_PORT`, `LLM_BASE_URL`).
+>
+> _This developer's machine_ overrides two of them in its own `.env` —
+> `FRONTEND_PORT=8090` and `POSTGRES_PORT=5433` — because a native Apache and a
+> native Postgres already hold 8080 and 5432 here. A clean machine needs no
+> overrides; if you hit a "port is already allocated" error, set that variable in
+> your `.env`.
 
 ## Why the LLM server isn't in Docker
 

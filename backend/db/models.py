@@ -142,6 +142,34 @@ async def delete_session(session_id: str) -> None:
     await pool.execute("DELETE FROM sessions WHERE id = $1::uuid", session_id)
 
 
+async def list_sessions(limit: int = 100) -> list[dict[str, Any]]:
+    """Return sessions for the chat switcher, most-recently-active first.
+
+    Ordered by `updated_at` (bumped whenever a message is added), so the list
+    mirrors recent activity. Empty sessions with no title still appear and the
+    UI labels them 'Untitled'."""
+    pool = get_pool()
+    rows = await pool.fetch(
+        "SELECT id, title, created_at, updated_at FROM sessions "
+        "ORDER BY updated_at DESC LIMIT $1",
+        limit,
+    )
+    return [dict(r) for r in rows]
+
+
+async def set_session_title_if_empty(session_id: str, title: str) -> None:
+    """Give a session a title only if it doesn't have one yet.
+
+    Used to auto-title a chat from its first user message without clobbering the
+    title on later turns. No-op if the session already has a title."""
+    pool = get_pool()
+    await pool.execute(
+        "UPDATE sessions SET title = $2 WHERE id = $1::uuid AND title IS NULL",
+        session_id,
+        title,
+    )
+
+
 # --------------------------------------------------------------------------- #
 # conversations
 # --------------------------------------------------------------------------- #
