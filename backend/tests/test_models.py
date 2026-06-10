@@ -97,6 +97,39 @@ async def test_agent_run_jsonb_roundtrip(session_id):
     assert run["error"] is None
 
 
+async def test_set_session_title_if_empty_only_sets_once(session_id):
+    # Session starts untitled (the session_id fixture passes title="pytest"),
+    # so use a fresh untitled session to test the IS NULL guard.
+    sid = await models.get_or_create_session(str(uuid.uuid4()))
+    try:
+        assert (await models.get_session(sid))["title"] is None
+        await models.set_session_title_if_empty(sid, "First title")
+        assert (await models.get_session(sid))["title"] == "First title"
+        # Second call must NOT overwrite an existing title.
+        await models.set_session_title_if_empty(sid, "Second title")
+        assert (await models.get_session(sid))["title"] == "First title"
+    finally:
+        await models.delete_session(sid)
+
+
+async def test_list_sessions_returns_recent_first(pool):
+    a = await models.create_session(title="alpha")
+    b = await models.create_session(title="beta")
+    try:
+        # Bump alpha's updated_at so it sorts ahead of beta.
+        await models.add_message(a, "user", "touch")
+        listed = await models.list_sessions(limit=100)
+        ids = [str(row["id"]) for row in listed]
+        assert str(a) in ids and str(b) in ids
+        # Most-recently-updated first: alpha (just touched) precedes beta.
+        assert ids.index(str(a)) < ids.index(str(b))
+        # Rows carry the fields the UI needs.
+        assert {"id", "title", "created_at", "updated_at"} <= set(listed[0].keys())
+    finally:
+        await models.delete_session(a)
+        await models.delete_session(b)
+
+
 async def test_cascade_delete_removes_children(pool):
     sid = await models.create_session(title="cascade")
     try:

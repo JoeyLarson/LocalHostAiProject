@@ -86,6 +86,12 @@ class ChatResponse(BaseModel):
     session_id: str
 
 
+def _derive_title(message: str, limit: int = 60) -> str:
+    """Make a short chat title from the first user message (whitespace-collapsed)."""
+    text = " ".join(message.split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
 # --------------------------------------------------------------------------- #
 # Routes
 # --------------------------------------------------------------------------- #
@@ -97,6 +103,8 @@ async def chat(req: ChatRequest) -> ChatResponse:
 
     # Ensure a session row exists before any child rows reference it.
     session_id = await models.get_or_create_session(req.session_id)
+    # Auto-title the chat from its first message (no-op on later turns).
+    await models.set_session_title_if_empty(session_id, _derive_title(message))
     await models.add_message(session_id, "user", message)
 
     # Run the agent pipeline. On failure: surface cleanly, persist NO agent_run.
@@ -117,6 +125,11 @@ async def chat(req: ChatRequest) -> ChatResponse:
     await models.add_message(session_id, "assistant", result.answer)
 
     return ChatResponse(plan=result.plan, answer=result.answer, session_id=session_id)
+
+
+@app.get("/sessions")
+async def sessions() -> dict:
+    return {"sessions": await models.list_sessions()}
 
 
 @app.get("/history/{session_id}")

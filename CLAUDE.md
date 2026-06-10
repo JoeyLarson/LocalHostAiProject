@@ -32,7 +32,7 @@ Status: greenfield; DB layer (build-order layers 1–3) implemented.
 | Backend | Python 3.11, FastAPI, Uvicorn, Pydantic |
 | Agents | the local model via `llm_client.py` — no cloud SDK |
 | Local LLM | llama.cpp `llama-server` (Vulkan) on host; model `Qwen2.5-14B-Instruct` (GGUF Q4_K_M) |
-| LLM client | `openai` Python library pointed at `LLM_BASE_URL` (`http://host.docker.internal:8080/v1`) |
+| LLM client | `openai` Python library pointed at `LLM_BASE_URL` (`http://host.docker.internal:8081/v1`) |
 | Database | PostgreSQL 16, `asyncpg` connection pool |
 | DB admin | pgAdmin 4 |
 | Orchestration | Docker Compose |
@@ -80,10 +80,13 @@ docker compose up
 The llama.cpp server is **not** part of Compose — start `llama-server` natively
 on the host so it can use the GPU (see ARCHITECTURE.md §2.5).
 
-**Service URLs (local):**
+**Service URLs (local, default ports):** all overridable in `.env`. llama.cpp uses
+8081 (not its native 8080) so it doesn't collide with the frontend on 8080. _This
+machine_ overrides `FRONTEND_PORT=8090` and `POSTGRES_PORT=5433` (a native Apache
+and Postgres hold 8080/5432); a clean machine needs no overrides.
 - Frontend: http://localhost:8080
 - Backend API: http://localhost:3000
-- llama.cpp (host): http://localhost:8080
+- llama.cpp (host): http://localhost:8081
 - pgAdmin: http://localhost:5050
 
 **Health check:**

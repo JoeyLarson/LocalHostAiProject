@@ -76,6 +76,17 @@ services:
       db:
         condition: service_healthy
 
+  frontend:
+    build: ./frontend
+    container_name: localai-frontend
+    restart: unless-stopped
+    ports:
+      # Container serves on 80; host port is configurable. Default 8080, but on
+      # hosts where 8080 is taken (e.g. native Apache) set FRONTEND_PORT in .env.
+      - "${FRONTEND_PORT:-8080}:80"
+    depends_on:
+      - backend
+
 volumes:
   pgdata:
   pgadmin_data:
