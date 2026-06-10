@@ -19,6 +19,7 @@ from __future__ import annotations
 from typing import Iterable, Mapping
 
 from . import llm_client
+from .conversation import format_history
 from .system_prompt import load_base_prompt
 
 _WRITER_SUFFIX = """\
@@ -33,6 +34,10 @@ formatted clearly for rendering in a browser UI.
 Do not invent information that is not present in the subtask results. If the
 results are insufficient to answer, say so plainly. Output only the final
 answer — no preamble describing what you are doing.
+
+If a "Conversation so far" section is given, use it only to keep the answer
+coherent with what was already said (tone, references); still base facts on the
+subtask results.
 """
 
 
@@ -40,13 +45,20 @@ def _system_prompt() -> str:
     return f"{load_base_prompt()}\n\n{_WRITER_SUFFIX}"
 
 
-def build_writer_prompt(query: str, results: Iterable[Mapping[str, str]]) -> str:
+def build_writer_prompt(
+    query: str,
+    results: Iterable[Mapping[str, str]],
+    history: str = "",
+) -> str:
     """Render the user-message payload for the Writer.
 
     Pure function (no I/O) so the prompt assembly is unit-testable without the
-    local model.
+    local model. `history` is a pre-formatted transcript (may be empty).
     """
-    lines: list[str] = [
+    lines: list[str] = []
+    if history:
+        lines += ["Conversation so far:", history, ""]
+    lines += [
         "Original user query:",
         query.strip(),
         "",
@@ -72,12 +84,13 @@ async def write(
     query: str,
     results: Iterable[Mapping[str, str]],
     *,
+    history: Iterable[Mapping[str, str]] | None = None,
     max_tokens: int = 1024,
 ) -> str:
     """Synthesize the final Markdown answer using the local model."""
     if not query or not query.strip():
         raise ValueError("writer.write: query must be a non-empty string")
-    prompt = build_writer_prompt(query, results)
+    prompt = build_writer_prompt(query, results, format_history(history))
     answer = await llm_client.generate(
         prompt,
         system=_system_prompt(),

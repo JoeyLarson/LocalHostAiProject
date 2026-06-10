@@ -103,13 +103,17 @@ async def chat(req: ChatRequest) -> ChatResponse:
 
     # Ensure a session row exists before any child rows reference it.
     session_id = await models.get_or_create_session(req.session_id)
+    # Prior turns (fetched BEFORE storing the current one) give the model
+    # conversational memory so follow-ups like "how many moons does it have?"
+    # resolve against earlier turns instead of starting cold.
+    history = await models.get_history(session_id)
     # Auto-title the chat from its first message (no-op on later turns).
     await models.set_session_title_if_empty(session_id, _derive_title(message))
     await models.add_message(session_id, "user", message)
 
     # Run the agent pipeline. On failure: surface cleanly, persist NO agent_run.
     try:
-        result = await orchestrator.run(message)
+        result = await orchestrator.run(message, history=history)
     except OrchestratorError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 

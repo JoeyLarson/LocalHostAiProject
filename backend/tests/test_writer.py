@@ -41,6 +41,22 @@ def test_prompt_numbers_results_in_order():
     assert prompt.index("1. Task: a") < prompt.index("2. Task: b")
 
 
+def test_prompt_includes_history_when_given():
+    prompt = writer.build_writer_prompt(
+        "How many moons?",
+        [{"task": "moons of Jupiter", "result": "95"}],
+        "User: Largest planet?\nAssistant: Jupiter.",
+    )
+    assert "Conversation so far:" in prompt
+    assert "Jupiter." in prompt
+    assert prompt.index("Conversation so far:") < prompt.index("Original user query:")
+
+
+def test_prompt_omits_history_section_when_empty():
+    prompt = writer.build_writer_prompt("q", [{"task": "t", "result": "r"}], "")
+    assert "Conversation so far:" not in prompt
+
+
 def test_prompt_handles_no_results():
     prompt = writer.build_writer_prompt("lonely query", [])
     assert "lonely query" in prompt
