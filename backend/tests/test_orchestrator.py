@@ -24,7 +24,7 @@ from agents import llm_client, orchestrator, planner, writer
 
 
 async def test_run_wires_plan_generate_write(monkeypatch):
-    async def fake_plan(query, *, max_tokens=512):
+    async def fake_plan(query, *, history=None, max_tokens=512):
         return [
             {"task": "task A", "agent": "local"},
             {"task": "task B", "agent": "local"},
@@ -33,7 +33,7 @@ async def test_run_wires_plan_generate_write(monkeypatch):
     async def fake_generate(prompt, *, system=None, max_tokens=512, temperature=0.2):
         return f"result for {prompt}"
 
-    async def fake_write(query, results, *, max_tokens=1024):
+    async def fake_write(query, results, *, history=None, max_tokens=1024):
         joined = "; ".join(r["result"] for r in results)
         return f"FINAL({query}): {joined}"
 
@@ -58,7 +58,7 @@ async def test_run_wires_plan_generate_write(monkeypatch):
 async def test_subtasks_run_in_parallel_and_keep_order(monkeypatch):
     concurrency = {"current": 0, "max": 0}
 
-    async def fake_plan(query, *, max_tokens=512):
+    async def fake_plan(query, *, history=None, max_tokens=512):
         return [{"task": f"t{i}", "agent": "local"} for i in range(3)]
 
     async def fake_generate(prompt, *, system=None, max_tokens=512, temperature=0.2):
@@ -70,7 +70,7 @@ async def test_subtasks_run_in_parallel_and_keep_order(monkeypatch):
         concurrency["current"] -= 1
         return f"r-{prompt}"
 
-    async def fake_write(query, results, *, max_tokens=1024):
+    async def fake_write(query, results, *, history=None, max_tokens=1024):
         return "ok"
 
     monkeypatch.setattr(planner, "plan", fake_plan)
@@ -86,8 +86,34 @@ async def test_subtasks_run_in_parallel_and_keep_order(monkeypatch):
     assert [io["result"] for io in result.subtask_io] == ["r-t0", "r-t1", "r-t2"]
 
 
+async def test_run_forwards_history_to_planner_and_writer(monkeypatch):
+    seen = {}
+    prior = [{"role": "user", "content": "Largest planet?"},
+             {"role": "assistant", "content": "Jupiter."}]
+
+    async def fake_plan(query, *, history=None, max_tokens=512):
+        seen["plan_history"] = history
+        return [{"task": "t", "agent": "local"}]
+
+    async def fake_generate(prompt, *, system=None, max_tokens=512, temperature=0.2):
+        return "r"
+
+    async def fake_write(query, results, *, history=None, max_tokens=1024):
+        seen["write_history"] = history
+        return "ok"
+
+    monkeypatch.setattr(planner, "plan", fake_plan)
+    monkeypatch.setattr(llm_client, "generate", fake_generate)
+    monkeypatch.setattr(writer, "write", fake_write)
+
+    await orchestrator.run("How many moons does it have?", history=prior)
+
+    assert seen["plan_history"] == prior
+    assert seen["write_history"] == prior
+
+
 async def test_run_wraps_llm_failure_in_orchestrator_error(monkeypatch):
-    async def fake_plan(query, *, max_tokens=512):
+    async def fake_plan(query, *, history=None, max_tokens=512):
         return [{"task": "t", "agent": "local"}]
 
     async def boom(prompt, *, system=None, max_tokens=512, temperature=0.2):

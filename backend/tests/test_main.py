@@ -29,6 +29,10 @@ async def _noop_title(session_id, title):
     return None
 
 
+async def _empty_history(session_id):
+    return []
+
+
 # --------------------------------------------------------------------------- #
 # POST /chat
 # --------------------------------------------------------------------------- #
@@ -57,6 +61,7 @@ async def test_chat_success_persists_run_and_assistant_turn(monkeypatch):
 
     monkeypatch.setattr(main.models, "get_or_create_session", fake_get_or_create_session)
     monkeypatch.setattr(main.models, "set_session_title_if_empty", _noop_title)
+    monkeypatch.setattr(main.models, "get_history", _empty_history)
     monkeypatch.setattr(main.models, "add_message", fake_add_message)
     monkeypatch.setattr(main.models, "create_agent_run", fake_create_agent_run)
     monkeypatch.setattr(main.orchestrator, "run", fake_run)
@@ -99,6 +104,7 @@ async def test_chat_failure_surfaces_error_and_persists_no_run(monkeypatch):
 
     monkeypatch.setattr(main.models, "get_or_create_session", fake_get_or_create_session)
     monkeypatch.setattr(main.models, "set_session_title_if_empty", _noop_title)
+    monkeypatch.setattr(main.models, "get_history", _empty_history)
     monkeypatch.setattr(main.models, "add_message", fake_add_message)
     monkeypatch.setattr(main.models, "create_agent_run", fake_create_agent_run)
     monkeypatch.setattr(main.orchestrator, "run", boom)
@@ -133,6 +139,7 @@ async def test_chat_auto_titles_from_first_message(monkeypatch):
 
     monkeypatch.setattr(main.models, "get_or_create_session", fake_get_or_create_session)
     monkeypatch.setattr(main.models, "set_session_title_if_empty", fake_set_title)
+    monkeypatch.setattr(main.models, "get_history", _empty_history)
     monkeypatch.setattr(main.models, "add_message", fake_add_message)
     monkeypatch.setattr(main.models, "create_agent_run", fake_create_agent_run)
     monkeypatch.setattr(main.orchestrator, "run", fake_run)
@@ -141,6 +148,41 @@ async def test_chat_auto_titles_from_first_message(monkeypatch):
         await ac.post("/chat", json={"message": "  Tell   me about\nllamas  "})
 
     assert titles == [("sess-t", "Tell me about llamas")]
+
+
+async def test_chat_passes_prior_history_to_orchestrator(monkeypatch):
+    captured = {}
+    prior = [
+        {"role": "user", "content": "Largest planet?"},
+        {"role": "assistant", "content": "Jupiter."},
+    ]
+
+    async def fake_get_or_create_session(session_id=None, title=None):
+        return "sess-h"
+
+    async def fake_get_history(session_id):
+        return prior
+
+    async def fake_run(query, **kw):
+        captured["history"] = kw.get("history")
+        return OrchestratorResult(plan=[], subtask_io=[], answer="a", duration_ms=1)
+
+    monkeypatch.setattr(main.models, "get_or_create_session", fake_get_or_create_session)
+    monkeypatch.setattr(main.models, "set_session_title_if_empty", _noop_title)
+    monkeypatch.setattr(main.models, "get_history", fake_get_history)
+    monkeypatch.setattr(main.models, "add_message", lambda *a, **k: _async_one())
+    monkeypatch.setattr(main.models, "create_agent_run", lambda *a, **k: _async_one())
+    monkeypatch.setattr(main.orchestrator, "run", fake_run)
+
+    async with _client() as ac:
+        await ac.post("/chat", json={"message": "How many moons does it have?", "session_id": "sess-h"})
+
+    # The prior turns (fetched before the current one) reach the orchestrator.
+    assert captured["history"] == prior
+
+
+async def _async_one():
+    return 1
 
 
 def test_derive_title_collapses_and_truncates():
@@ -168,6 +210,7 @@ async def test_chat_passes_through_session_id(monkeypatch):
 
     monkeypatch.setattr(main.models, "get_or_create_session", fake_get_or_create_session)
     monkeypatch.setattr(main.models, "set_session_title_if_empty", _noop_title)
+    monkeypatch.setattr(main.models, "get_history", _empty_history)
     monkeypatch.setattr(main.models, "add_message", fake_add_message)
     monkeypatch.setattr(main.models, "create_agent_run", fake_create_agent_run)
     monkeypatch.setattr(main.orchestrator, "run", fake_run)

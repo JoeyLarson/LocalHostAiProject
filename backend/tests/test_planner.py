@@ -86,6 +86,22 @@ def test_parse_drops_junk_items_but_keeps_valid_ones():
 
 
 # ---------------------------------------------------------------------------
+# _build_user_prompt() — history threading (pure)
+# ---------------------------------------------------------------------------
+
+
+def test_build_user_prompt_without_history_is_just_query():
+    assert planner._build_user_prompt("hello", "") == "hello"
+
+
+def test_build_user_prompt_includes_history_context():
+    out = planner._build_user_prompt("How many moons?", "User: Largest planet?\nAssistant: Jupiter.")
+    assert "Conversation so far:" in out
+    assert "Jupiter." in out
+    assert "Current request: How many moons?" in out
+
+
+# ---------------------------------------------------------------------------
 # plan() — integration probe (needs the local llama.cpp server)
 # ---------------------------------------------------------------------------
 

@@ -77,24 +77,30 @@ async def _run_subtasks(
 async def run(
     query: str,
     *,
+    history: list[dict[str, str]] | None = None,
     plan_max_tokens: int = 512,
     subtask_max_tokens: int = 512,
     write_max_tokens: int = 1024,
 ) -> OrchestratorResult:
     """Run the full plan -> fan-out -> write pipeline for one user query.
 
-    Raises ValueError on an empty query (caller error) and OrchestratorError on
-    any pipeline/LLM failure (so the caller can surface it cleanly without
-    persisting a partial run).
+    `history` is prior conversation turns (db.models.get_history shape). It is
+    given to the Planner (to resolve references into self-contained subtasks) and
+    the Writer (for a coherent follow-up answer); the per-subtask Generator stays
+    stateless. Raises ValueError on an empty query (caller error) and
+    OrchestratorError on any pipeline/LLM failure (so the caller can surface it
+    cleanly without persisting a partial run).
     """
     if not query or not query.strip():
         raise ValueError("orchestrator.run: query must be a non-empty string")
 
     start = time.perf_counter()
     try:
-        plan = await planner.plan(query, max_tokens=plan_max_tokens)
+        plan = await planner.plan(query, history=history, max_tokens=plan_max_tokens)
         subtask_io = await _run_subtasks(plan, max_tokens=subtask_max_tokens)
-        answer = await writer.write(query, subtask_io, max_tokens=write_max_tokens)
+        answer = await writer.write(
+            query, subtask_io, history=history, max_tokens=write_max_tokens
+        )
     except Exception as exc:  # LLM connection refused / timeout / unexpected
         raise OrchestratorError(f"agent pipeline failed: {exc}") from exc
 

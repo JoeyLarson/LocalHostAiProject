@@ -19,9 +19,10 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from typing import Any, Iterable, Mapping
 
 from . import llm_client
+from .conversation import format_history
 from .system_prompt import load_base_prompt
 
 _PLANNER_SUFFIX = """\
@@ -31,6 +32,11 @@ _PLANNER_SUFFIX = """\
 
 You are the Planner. Decompose the user's query into a small set of independently
 executable subtasks for the local model.
+
+If a "Conversation so far" section is given, use it to resolve references in the
+current request — replace pronouns like "it", "they", "that", "the previous one"
+with the concrete thing they refer to — so that every subtask is fully
+self-contained and makes sense on its own without the conversation.
 
 Output ONLY a valid JSON array. Each element must be an object of the exact form
 {"task": "<concise, self-contained instruction>", "agent": "local"}.
@@ -114,17 +120,35 @@ def parse_plan(raw: str, query: str) -> list[dict[str, str]]:
     return _fallback(query)
 
 
-async def plan(query: str, *, max_tokens: int = 512) -> list[dict[str, str]]:
+def _build_user_prompt(query: str, history: str) -> str:
+    """Prepend bounded conversation context so the Planner can resolve references."""
+    if history:
+        return (
+            f"Conversation so far:\n{history}\n\n"
+            f"Current request: {query}"
+        )
+    return query
+
+
+async def plan(
+    query: str,
+    *,
+    history: Iterable[Mapping[str, str]] | None = None,
+    max_tokens: int = 512,
+) -> list[dict[str, str]]:
     """Decompose ``query`` into subtasks using the local model.
 
-    Returns a list of {"task","agent"} dicts; never raises on a bad model
-    response (it falls back to a single subtask), but does raise on an empty
-    query, which is a caller error.
+    `history` is prior conversation turns (db.models.get_history shape); when
+    given, it is added as context so the Planner can dereference pronouns into
+    self-contained subtasks. Returns a list of {"task","agent"} dicts; never
+    raises on a bad model response (it falls back to a single subtask), but does
+    raise on an empty query, which is a caller error.
     """
     if not query or not query.strip():
         raise ValueError("planner.plan: query must be a non-empty string")
+    user_prompt = _build_user_prompt(query.strip(), format_history(history))
     raw = await llm_client.generate(
-        query.strip(),
+        user_prompt,
         system=_system_prompt(),
         max_tokens=max_tokens,
         temperature=0.0,
