@@ -31,4 +31,9 @@ if (Get-Process llama-server -ErrorAction SilentlyContinue) {
 }
 
 Write-Host "Loading the AI onto the GPU... chat UI will be at http://localhost:$Port" -ForegroundColor Green
-& $Server -m $Model --host 127.0.0.1 --port $Port --device $Device -ngl 99 -c 8192
+# -ngl 99: offload all layers to GPU.  -c 8192: context window.
+# -fa on : force Flash Attention (faster attention; default is 'auto').
+# -b/-ub : batch sizes for prompt processing (defaults shown; raise -ub to speed
+#          prefill at the cost of VRAM).
+& $Server -m $Model --host 127.0.0.1 --port $Port --device $Device `
+    -ngl 99 -c 8192 -fa on -b 2048 -ub 512

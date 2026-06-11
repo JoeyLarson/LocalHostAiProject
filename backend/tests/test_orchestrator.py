@@ -112,6 +112,36 @@ async def test_run_forwards_history_to_planner_and_writer(monkeypatch):
     assert seen["write_history"] == prior
 
 
+async def test_run_stream_emits_pipeline_events(monkeypatch):
+    async def fake_plan(query, *, history=None, max_tokens=512):
+        return [{"task": "A", "agent": "local"}, {"task": "B", "agent": "local"}]
+
+    async def fake_generate(prompt, *, system=None, max_tokens=512, temperature=0.2):
+        return f"res:{prompt}"
+
+    async def fake_write_stream(query, results, *, history=None, max_tokens=1024):
+        for tok in ["Hello", " ", "world"]:
+            yield tok
+
+    monkeypatch.setattr(planner, "plan", fake_plan)
+    monkeypatch.setattr(llm_client, "generate", fake_generate)
+    monkeypatch.setattr(writer, "write_stream", fake_write_stream)
+
+    events = [ev async for ev in orchestrator.run_stream("q")]
+    types = [e["type"] for e in events]
+
+    assert types[0] == "plan"
+    assert next(e for e in events if e["type"] == "plan")["plan"] == [
+        {"task": "A", "agent": "local"}, {"task": "B", "agent": "local"}
+    ]
+    assert types.count("subtask_start") == 2
+    assert types.count("subtask_done") == 2
+    deltas = [e["text"] for e in events if e["type"] == "answer_delta"]
+    assert "".join(deltas) == "Hello world"
+    assert types[-1] == "done"
+    assert events[-1]["duration_ms"] >= 0
+
+
 async def test_run_wraps_llm_failure_in_orchestrator_error(monkeypatch):
     async def fake_plan(query, *, history=None, max_tokens=512):
         return [{"task": "t", "agent": "local"}]

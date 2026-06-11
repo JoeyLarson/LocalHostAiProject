@@ -111,3 +111,69 @@ async def run(
         answer=answer,
         duration_ms=duration_ms,
     )
+
+
+async def run_stream(
+    query: str,
+    *,
+    history: list[dict[str, str]] | None = None,
+    plan_max_tokens: int = 512,
+    subtask_max_tokens: int = 512,
+    write_max_tokens: int = 1024,
+):
+    """Stream the pipeline as a sequence of event dicts, so the UI can show the
+    plan, watch subtasks run in parallel, and render the answer token-by-token.
+
+    Event types yielded:
+      {"type": "plan", "plan": [...]}
+      {"type": "subtask_start", "index": i, "task": ...}
+      {"type": "subtask_done", "index": i, "task": ..., "result": ...}
+      {"type": "answer_delta", "text": ...}            (many)
+      {"type": "done", "duration_ms": ...}
+
+    Raises ValueError on empty query and OrchestratorError on any pipeline/LLM
+    failure (the caller surfaces it and persists nothing partial).
+    """
+    if not query or not query.strip():
+        raise ValueError("orchestrator.run_stream: query must be a non-empty string")
+
+    start = time.perf_counter()
+    try:
+        plan = await planner.plan(query, history=history, max_tokens=plan_max_tokens)
+        yield {"type": "plan", "plan": plan}
+
+        for i, sub in enumerate(plan):
+            yield {"type": "subtask_start", "index": i, "task": sub["task"]}
+
+        async def _one(i: int, sub: dict[str, str]):
+            out = await llm_client.generate(
+                sub["task"],
+                system=_GENERATOR_SYSTEM,
+                max_tokens=subtask_max_tokens,
+                temperature=0.2,
+            )
+            return i, out
+
+        results: list[dict[str, str] | None] = [None] * len(plan)
+        tasks = [asyncio.create_task(_one(i, s)) for i, s in enumerate(plan)]
+        try:
+            for fut in asyncio.as_completed(tasks):
+                i, out = await fut
+                results[i] = {"task": plan[i]["task"], "result": out}
+                yield {"type": "subtask_done", "index": i, "task": plan[i]["task"], "result": out}
+        except Exception:
+            for t in tasks:
+                if not t.done():
+                    t.cancel()
+            raise
+
+        subtask_io = [r for r in results if r is not None]
+        async for delta in writer.write_stream(
+            query, subtask_io, history=history, max_tokens=write_max_tokens
+        ):
+            yield {"type": "answer_delta", "text": delta}
+    except Exception as exc:  # LLM connection refused / timeout / unexpected
+        raise OrchestratorError(f"agent pipeline failed: {exc}") from exc
+
+    duration_ms = int((time.perf_counter() - start) * 1000)
+    yield {"type": "done", "duration_ms": duration_ms}

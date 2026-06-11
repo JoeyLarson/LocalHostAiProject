@@ -142,6 +142,18 @@ async def delete_session(session_id: str) -> None:
     await pool.execute("DELETE FROM sessions WHERE id = $1::uuid", session_id)
 
 
+async def delete_all_sessions() -> int:
+    """Delete every session (cascades to all conversations + runs). Returns the
+    number of sessions deleted."""
+    pool = get_pool()
+    result = await pool.execute("DELETE FROM sessions")
+    # asyncpg returns a status string like "DELETE 5".
+    try:
+        return int(result.split()[-1])
+    except (ValueError, IndexError):
+        return 0
+
+
 async def list_sessions(limit: int = 100) -> list[dict[str, Any]]:
     """Return sessions for the chat switcher, most-recently-active first.
 
@@ -241,3 +253,16 @@ async def get_agent_run(run_id: int) -> Optional[dict[str, Any]]:
     pool = get_pool()
     row = await pool.fetchrow("SELECT * FROM agent_runs WHERE id = $1", run_id)
     return dict(row) if row else None
+
+
+async def list_agent_runs(session_id: str) -> list[dict[str, Any]]:
+    """Return a session's agent runs in chronological order, for the run
+    inspector. The Nth run lines up with the Nth assistant turn. `plan` and
+    `subtask_io` come back as parsed Python objects (JSONB codec)."""
+    pool = get_pool()
+    rows = await pool.fetch(
+        "SELECT id, user_query, plan, subtask_io, answer, error, duration_ms, "
+        "created_at FROM agent_runs WHERE session_id = $1::uuid ORDER BY id",
+        session_id,
+    )
+    return [dict(r) for r in rows]

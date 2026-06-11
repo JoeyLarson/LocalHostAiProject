@@ -98,3 +98,23 @@ async def write(
         temperature=0.3,
     )
     return answer.strip()
+
+
+async def write_stream(
+    query: str,
+    results: Iterable[Mapping[str, str]],
+    *,
+    history: Iterable[Mapping[str, str]] | None = None,
+    max_tokens: int = 1024,
+):
+    """Stream the final Markdown answer token-by-token (deltas)."""
+    if not query or not query.strip():
+        raise ValueError("writer.write_stream: query must be a non-empty string")
+    prompt = build_writer_prompt(query, results, format_history(history))
+    async for delta in llm_client.generate_stream(
+        prompt,
+        system=_system_prompt(),
+        max_tokens=max_tokens,
+        temperature=0.3,
+    ):
+        yield delta

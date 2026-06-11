@@ -130,6 +130,21 @@ async def test_list_sessions_returns_recent_first(pool):
         await models.delete_session(b)
 
 
+async def test_list_agent_runs_in_order(session_id):
+    r1 = await models.create_agent_run(
+        session_id, "q1", plan=[{"task": "a", "agent": "local"}],
+        subtask_io=[{"task": "a", "result": "ra"}], answer="A", duration_ms=10,
+    )
+    r2 = await models.create_agent_run(
+        session_id, "q2", plan=[{"task": "b", "agent": "local"}],
+        subtask_io=[{"task": "b", "result": "rb"}], answer="B", duration_ms=20,
+    )
+    runs = await models.list_agent_runs(session_id)
+    assert [r["id"] for r in runs] == [r1, r2]          # chronological
+    assert runs[0]["subtask_io"] == [{"task": "a", "result": "ra"}]  # JSONB parsed
+    assert runs[1]["answer"] == "B"
+
+
 async def test_cascade_delete_removes_children(pool):
     sid = await models.create_session(title="cascade")
     try:
