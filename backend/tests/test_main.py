@@ -13,6 +13,8 @@ patched out.
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -232,6 +234,92 @@ async def test_chat_rejects_blank_message():
 
 
 # --------------------------------------------------------------------------- #
+# POST /chat/stream
+# --------------------------------------------------------------------------- #
+async def test_chat_stream_emits_events_and_persists(monkeypatch):
+    saved = {"messages": []}
+
+    async def fake_get_or_create_session(session_id=None, title=None):
+        return "sess-s"
+
+    async def fake_add_message(session_id, role, content):
+        saved["messages"].append((role, content))
+        return 1
+
+    async def fake_create_agent_run(session_id, user_query, **kw):
+        saved["run"] = kw
+        return 1
+
+    async def fake_run_stream(message, *, history=None):
+        yield {"type": "plan", "plan": [{"task": "t", "agent": "local"}]}
+        yield {"type": "subtask_start", "index": 0, "task": "t"}
+        yield {"type": "subtask_done", "index": 0, "task": "t", "result": "r"}
+        yield {"type": "answer_delta", "text": "Hi"}
+        yield {"type": "answer_delta", "text": " there"}
+        yield {"type": "done", "duration_ms": 12}
+
+    monkeypatch.setattr(main.models, "get_or_create_session", fake_get_or_create_session)
+    monkeypatch.setattr(main.models, "get_history", _empty_history)
+    monkeypatch.setattr(main.models, "set_session_title_if_empty", _noop_title)
+    monkeypatch.setattr(main.models, "add_message", fake_add_message)
+    monkeypatch.setattr(main.models, "create_agent_run", fake_create_agent_run)
+    monkeypatch.setattr(main.orchestrator, "run_stream", fake_run_stream)
+
+    async with _client() as ac:
+        resp = await ac.post("/chat/stream", json={"message": "hello"})
+
+    assert resp.status_code == 200
+    events = [json.loads(ln) for ln in resp.text.splitlines() if ln.strip()]
+    types = [e["type"] for e in events]
+    assert types[0] == "session"
+    assert "plan" in types and "subtask_done" in types
+    assert types[-1] == "done"
+    # Accumulated + persisted correctly.
+    assert saved["run"]["answer"] == "Hi there"
+    assert saved["run"]["plan"] == [{"task": "t", "agent": "local"}]
+    assert saved["run"]["subtask_io"] == [{"task": "t", "result": "r"}]
+    assert ("user", "hello") in saved["messages"]
+    assert ("assistant", "Hi there") in saved["messages"]
+
+
+async def test_chat_stream_error_persists_nothing(monkeypatch):
+    saved = {"runs": 0, "messages": []}
+
+    async def fake_add_message(session_id, role, content):
+        saved["messages"].append((role, content))
+        return 1
+
+    async def fake_create_agent_run(session_id, user_query, **kw):
+        saved["runs"] += 1
+        return 1
+
+    async def boom(message, *, history=None):
+        yield {"type": "plan", "plan": []}
+        raise OrchestratorError("agent pipeline failed: connection refused")
+
+    monkeypatch.setattr(main.models, "get_or_create_session", lambda *a, **k: _async_val("s"))
+    monkeypatch.setattr(main.models, "get_history", _empty_history)
+    monkeypatch.setattr(main.models, "set_session_title_if_empty", _noop_title)
+    monkeypatch.setattr(main.models, "add_message", fake_add_message)
+    monkeypatch.setattr(main.models, "create_agent_run", fake_create_agent_run)
+    monkeypatch.setattr(main.orchestrator, "run_stream", boom)
+
+    async with _client() as ac:
+        resp = await ac.post("/chat/stream", json={"message": "hi"})
+
+    events = [json.loads(ln) for ln in resp.text.splitlines() if ln.strip()]
+    types = [e["type"] for e in events]
+    assert "error" in types
+    # Never persist a partial/failed run; only the user turn was stored.
+    assert saved["runs"] == 0
+    assert saved["messages"] == [("user", "hi")]
+
+
+async def _async_val(v):
+    return v
+
+
+# --------------------------------------------------------------------------- #
 # GET /sessions
 # --------------------------------------------------------------------------- #
 async def test_sessions_lists_past_chats(monkeypatch):
@@ -251,6 +339,54 @@ async def test_sessions_lists_past_chats(monkeypatch):
     assert len(sessions) == 2
     assert sessions[0]["title"] == "First chat"
     assert sessions[1]["title"] is None  # UI renders this as "Untitled"
+
+
+async def test_delete_one_session(monkeypatch):
+    deleted = []
+
+    async def fake_delete(session_id):
+        deleted.append(session_id)
+
+    monkeypatch.setattr(main.models, "delete_session", fake_delete)
+
+    async with _client() as ac:
+        resp = await ac.delete("/sessions/abc-123")
+
+    assert resp.status_code == 200
+    assert resp.json()["deleted"] == "abc-123"
+    assert deleted == ["abc-123"]
+
+
+async def test_delete_all_sessions(monkeypatch):
+    async def fake_delete_all():
+        return 3
+
+    monkeypatch.setattr(main.models, "delete_all_sessions", fake_delete_all)
+
+    async with _client() as ac:
+        resp = await ac.delete("/sessions")
+
+    assert resp.status_code == 200
+    assert resp.json()["deleted"] == 3
+
+
+async def test_runs_returns_agent_runs(monkeypatch):
+    async def fake_list_agent_runs(session_id):
+        return [
+            {"id": 1, "plan": [{"task": "t", "agent": "local"}],
+             "subtask_io": [{"task": "t", "result": "r"}], "answer": "a", "duration_ms": 50},
+        ]
+
+    monkeypatch.setattr(main.models, "list_agent_runs", fake_list_agent_runs)
+
+    async with _client() as ac:
+        resp = await ac.get("/runs/sess-1")
+
+    assert resp.status_code == 200
+    runs = resp.json()["runs"]
+    assert len(runs) == 1
+    assert runs[0]["subtask_io"] == [{"task": "t", "result": "r"}]
+    assert runs[0]["duration_ms"] == 50
 
 
 # --------------------------------------------------------------------------- #

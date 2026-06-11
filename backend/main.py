@@ -19,12 +19,14 @@ clean error and DO NOT write an agent_run — never persist a partial/failed run
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from contextlib import asynccontextmanager
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from agents import llm_client
@@ -131,15 +133,87 @@ async def chat(req: ChatRequest) -> ChatResponse:
     return ChatResponse(plan=result.plan, answer=result.answer, session_id=session_id)
 
 
+def _ndjson(obj: dict) -> bytes:
+    """Serialize one event as a newline-delimited JSON line."""
+    return (json.dumps(obj) + "\n").encode("utf-8")
+
+
+@app.post("/chat/stream")
+async def chat_stream(req: ChatRequest):
+    """Streaming variant of /chat: emits NDJSON pipeline events (plan, per-subtask
+    progress, answer deltas) so the UI can render the run live. Persists the run +
+    assistant turn at the end; on failure, streams an error and persists nothing."""
+    message = req.message.strip()
+    if not message:
+        raise HTTPException(status_code=422, detail="message must not be empty")
+
+    session_id = await models.get_or_create_session(req.session_id)
+    history = await models.get_history(session_id)
+    await models.set_session_title_if_empty(session_id, _derive_title(message))
+    await models.add_message(session_id, "user", message)
+
+    async def event_gen():
+        yield _ndjson({"type": "session", "session_id": session_id})
+        plan = None
+        results_by_index: dict[int, dict] = {}
+        answer_parts: list[str] = []
+        duration_ms = None
+        try:
+            async for ev in orchestrator.run_stream(message, history=history):
+                etype = ev["type"]
+                if etype == "plan":
+                    plan = ev["plan"]
+                elif etype == "subtask_done":
+                    results_by_index[ev["index"]] = {"task": ev["task"], "result": ev["result"]}
+                elif etype == "answer_delta":
+                    answer_parts.append(ev["text"])
+                elif etype == "done":
+                    duration_ms = ev.get("duration_ms")
+                    continue  # persist first, then emit our own done below
+                yield _ndjson(ev)
+        except OrchestratorError as exc:
+            # Surface cleanly; never persist a partial/failed run.
+            yield _ndjson({"type": "error", "detail": str(exc)})
+            return
+
+        answer = "".join(answer_parts).strip()
+        subtask_io = [results_by_index[i] for i in sorted(results_by_index)]
+        await models.create_agent_run(
+            session_id, message, plan=plan, subtask_io=subtask_io,
+            answer=answer, duration_ms=duration_ms,
+        )
+        await models.add_message(session_id, "assistant", answer)
+        yield _ndjson({"type": "done", "session_id": session_id, "duration_ms": duration_ms})
+
+    return StreamingResponse(event_gen(), media_type="application/x-ndjson")
+
+
 @app.get("/sessions")
 async def sessions() -> dict:
     return {"sessions": await models.list_sessions()}
+
+
+@app.delete("/sessions")
+async def delete_all_sessions() -> dict:
+    return {"deleted": await models.delete_all_sessions()}
+
+
+@app.delete("/sessions/{session_id}")
+async def delete_session(session_id: str) -> dict:
+    await models.delete_session(session_id)
+    return {"deleted": session_id}
 
 
 @app.get("/history/{session_id}")
 async def history(session_id: str) -> dict:
     turns = await models.get_history(session_id)
     return {"session_id": session_id, "messages": turns}
+
+
+@app.get("/runs/{session_id}")
+async def runs(session_id: str) -> dict:
+    """Agent runs for a session (plan, subtask I/O, timing) — for the inspector."""
+    return {"runs": await models.list_agent_runs(session_id)}
 
 
 @app.get("/health")

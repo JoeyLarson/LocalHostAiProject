@@ -63,6 +63,14 @@ async def health() -> bool:
         return False
 
 
+def _messages(prompt: str, system: Optional[str]) -> list[dict[str, str]]:
+    messages: list[dict[str, str]] = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    messages.append({"role": "user", "content": prompt})
+    return messages
+
+
 async def generate(
     prompt: str,
     *,
@@ -71,15 +79,33 @@ async def generate(
     temperature: float = 0.2,
 ) -> str:
     """Run one subtask through the local model and return its text output."""
-    messages: list[dict[str, str]] = []
-    if system:
-        messages.append({"role": "system", "content": system})
-    messages.append({"role": "user", "content": prompt})
-
     resp = await get_client().chat.completions.create(
         model=_model(),
-        messages=messages,
+        messages=_messages(prompt, system),
         max_tokens=max_tokens,
         temperature=temperature,
     )
     return resp.choices[0].message.content or ""
+
+
+async def generate_stream(
+    prompt: str,
+    *,
+    system: Optional[str] = None,
+    max_tokens: int = 512,
+    temperature: float = 0.2,
+):
+    """Stream a completion token-by-token, yielding text deltas as they arrive."""
+    stream = await get_client().chat.completions.create(
+        model=_model(),
+        messages=_messages(prompt, system),
+        max_tokens=max_tokens,
+        temperature=temperature,
+        stream=True,
+    )
+    async for chunk in stream:
+        if not chunk.choices:
+            continue
+        delta = chunk.choices[0].delta.content
+        if delta:
+            yield delta
