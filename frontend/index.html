@@ -5,18 +5,80 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" href="data:," />
   <title>LocalHostAiProject</title>
+  <!-- Apply the saved theme before first paint so there's no flash of the
+       default theme on load. The picker UI is wired up later in app.js. -->
+  <script>
+    try {
+      var t = localStorage.getItem("localai.theme");
+      if (t) document.documentElement.setAttribute("data-theme", t);
+    } catch (e) {}
+  </script>
   <style>
-    :root {
-      --bg: #0f1117;
-      --panel: #171a23;
-      --panel-2: #1f2430;
-      --border: #2a2f3a;
-      --text: #e6e8ee;
-      --muted: #9aa3b2;
-      --user: #2563eb;
-      --accent: #10b981;
-      --danger: #ef4444;
+    /* ======================================================================
+       Theme system — every UI color derives from these variables. A theme is
+       just a full override of the set, selected via [data-theme] on <html>.
+       Themes run darkest → lightest: midnight, ocean, dusk, sepia, dawn,
+       daylight. Code blocks stay dark across all themes (a deliberate
+       terminal look that reads well on light backgrounds too).
+       ====================================================================== */
+    :root, [data-theme="midnight"] {
+      --bg: #0f1117;  --panel: #171a23;  --panel-2: #1f2430;  --border: #2a2f3a;
+      --text: #e6e8ee;  --muted: #9aa3b2;
+      --user: #2563eb;  --user-hover: #1d4ed8;  --on-user: #ffffff;
+      --accent: #10b981;  --danger: #ef4444;  --warn: #f59e0b;  --link: #60a5fa;
+      --code-bg: #0b0e14;  --code-text: #e6e8ee;
+      --err-bg: #2a1416;  --err-text: #fca5a5;
     }
+    [data-theme="ocean"] {
+      --bg: #0b1220;  --panel: #111a2b;  --panel-2: #18233a;  --border: #243049;
+      --text: #e3e9f2;  --muted: #93a1bd;
+      --user: #3b82f6;  --user-hover: #2563eb;  --on-user: #ffffff;
+      --accent: #2dd4bf;  --danger: #f87171;  --warn: #fbbf24;  --link: #7dd3fc;
+      --code-bg: #070d18;  --code-text: #e3e9f2;
+      --err-bg: #20151a;  --err-text: #fda4af;
+    }
+    [data-theme="dusk"] {
+      --bg: #14101c;  --panel: #1d1830;  --panel-2: #271f3f;  --border: #362b52;
+      --text: #ece6f5;  --muted: #a99bc4;
+      --user: #8b5cf6;  --user-hover: #7c3aed;  --on-user: #ffffff;
+      --accent: #34d399;  --danger: #fb7185;  --warn: #fbbf24;  --link: #c4b5fd;
+      --code-bg: #0e0a16;  --code-text: #ece6f5;
+      --err-bg: #241420;  --err-text: #fbcfe8;
+    }
+    [data-theme="sepia"] {
+      --bg: #211c17;  --panel: #2a241d;  --panel-2: #352d24;  --border: #463b2e;
+      --text: #f0e7da;  --muted: #b3a392;
+      --user: #d97706;  --user-hover: #b45309;  --on-user: #ffffff;
+      --accent: #84cc16;  --danger: #ef4444;  --warn: #fbbf24;  --link: #fbbf24;
+      --code-bg: #18140f;  --code-text: #f0e7da;
+      --err-bg: #2a1a12;  --err-text: #fdba74;
+    }
+    [data-theme="dawn"] {
+      --bg: #faf4ea;  --panel: #fffaf2;  --panel-2: #f3e9d8;  --border: #e6d9c3;
+      --text: #3a3328;  --muted: #8a7c66;
+      --user: #ea580c;  --user-hover: #c2410c;  --on-user: #ffffff;
+      --accent: #16a34a;  --danger: #dc2626;  --warn: #d97706;  --link: #2563eb;
+      --code-bg: #2a241d;  --code-text: #f0e7da;
+      --err-bg: #fde7e0;  --err-text: #b91c1c;
+    }
+    [data-theme="daylight"] {
+      --bg: #f5f7fa;  --panel: #ffffff;  --panel-2: #eef1f6;  --border: #d8dee8;
+      --text: #1a1f2b;  --muted: #5e6675;
+      --user: #2563eb;  --user-hover: #1d4ed8;  --on-user: #ffffff;
+      --accent: #059669;  --danger: #dc2626;  --warn: #d97706;  --link: #2563eb;
+      --code-bg: #1e2330;  --code-text: #e6e8ee;
+      --err-bg: #fde8e8;  --err-text: #b91c1c;
+    }
+
+    /* Smoothly cross-fade colors when the theme changes (disabled under
+       prefers-reduced-motion, below). Element-specific rules with their own
+       transitions override these where they appear later in the sheet. */
+    body, header, footer, #sidebar, #scrim, .btn, .btn-mini, #input,
+    .msg, details.plan, .pipeline, .session-item, .inspector-box,
+    #theme-menu, .theme-item, .md pre, .md code {
+      transition: background-color 0.25s ease, border-color 0.25s ease, color 0.25s ease;
+    }
+
     * { box-sizing: border-box; }
     body {
       margin: 0;
@@ -52,7 +114,7 @@
       white-space: nowrap;
     }
     .btn:hover { border-color: var(--user); }
-    .btn.primary { background: var(--user); border-color: var(--user); color: #fff; font-weight: 600; }
+    .btn.primary { background: var(--user); border-color: var(--user); color: var(--on-user); font-weight: 600; }
     #status {
       margin-left: auto;
       font-size: 12px;
@@ -150,6 +212,7 @@
 
     /* ---- chat area ---- */
     #main { height: 100%; display: flex; flex-direction: column; }
+    #chat-area { position: relative; flex: 1; min-height: 0; display: flex; }
     #log {
       flex: 1;
       overflow-y: auto;
@@ -158,21 +221,79 @@
       flex-direction: column;
       gap: 14px;
     }
-    .empty-hint {
+    /* Floating "jump to latest" pill — shown only when scrolled up. */
+    #jump-latest {
+      position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
+      display: inline-flex; align-items: center; gap: 6px;
+      background: var(--panel-2); color: var(--text);
+      border: 1px solid var(--border); border-radius: 999px;
+      padding: 7px 14px; font: inherit; font-size: 13px; cursor: pointer;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35); z-index: 5;
+      animation: msgIn 0.18s ease both;
+    }
+    #jump-latest[hidden] { display: none; }
+    #jump-latest:hover { border-color: var(--user); }
+    /* ---- empty state with starter prompts ---- */
+    .empty-state {
       margin: auto;
-      color: var(--muted);
-      font-size: 14px;
+      width: 100%;
+      max-width: 640px;
+      padding: 24px;
       text-align: center;
+      animation: msgIn 0.3s ease both;
+    }
+    .empty-logo {
+      width: 56px; height: 56px; margin: 0 auto 16px;
+      display: grid; place-items: center;
+      border-radius: 16px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--user);
+      font-size: 26px;
+    }
+    .empty-state h2 { margin: 0 0 6px; font-size: 22px; font-weight: 600; }
+    .empty-sub { margin: 0 0 24px; color: var(--muted); font-size: 14px; }
+    .starter-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+      text-align: left;
+    }
+    .starter-card {
+      display: flex; align-items: flex-start; gap: 11px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      cursor: pointer;
+      font: inherit;
+      color: var(--text);
+      transition: border-color 0.15s ease, background 0.15s ease, transform 0.05s ease;
+    }
+    .starter-card:hover { border-color: var(--user); background: var(--panel-2); }
+    .starter-card:active { transform: translateY(1px); }
+    .starter-card:focus-visible { outline: 2px solid var(--user); outline-offset: 2px; }
+    .starter-icon { font-size: 18px; line-height: 1.35; flex: none; }
+    .starter-text { min-width: 0; }
+    .starter-title { font-weight: 600; font-size: 14px; margin-bottom: 2px; }
+    .starter-prompt { font-size: 12.5px; color: var(--muted); line-height: 1.4; }
+    @media (max-width: 560px) {
+      .starter-grid { grid-template-columns: 1fr; }
     }
     .msg { max-width: 760px; width: fit-content; }
     .msg.user {
       align-self: flex-end;
       background: var(--user);
-      color: white;
+      color: var(--on-user);
       padding: 10px 14px;
       border-radius: 14px 14px 2px 14px;
       white-space: pre-wrap;
     }
+    /* Copy action lives inside the blue user bubble — tint it for legibility. */
+    .msg.user .msg-actions { margin-top: 6px; }
+    .msg.user .msg-action { color: rgba(255, 255, 255, 0.7); }
+    .msg.user .msg-action:hover { color: #fff; background: rgba(255, 255, 255, 0.15); }
+    .msg.user .msg-action.copied { color: #fff; }
     .msg.assistant {
       align-self: flex-start;
       background: var(--panel);
@@ -184,9 +305,9 @@
     }
     .msg.error {
       align-self: flex-start;
-      background: #2a1416;
+      background: var(--err-bg);
       border: 1px solid var(--danger);
-      color: #fca5a5;
+      color: var(--err-text);
       padding: 10px 14px;
       border-radius: 10px;
       font-size: 14px;
@@ -228,7 +349,7 @@
     .subtask .st-icon { flex: none; width: 16px; text-align: center; }
     .subtask.pending .st-icon::before { content: "○"; color: var(--muted); }
     .subtask.running .st-icon::before {
-      content: "◐"; color: #f59e0b; display: inline-block; animation: spin 1s linear infinite;
+      content: "◐"; color: var(--warn); display: inline-block; animation: spin 1s linear infinite;
     }
     .subtask.running { color: var(--text); }
     .subtask.done { color: var(--text); }
@@ -260,23 +381,51 @@
       font-size: 0.92em; font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
     }
     .md pre {
-      background: #0b0e14; border: 1px solid var(--border); border-radius: 8px;
+      background: var(--code-bg); color: var(--code-text);
+      border: 1px solid var(--border); border-radius: 8px;
       padding: 12px; overflow-x: auto; margin: 10px 0;
     }
     .md pre code { background: none; padding: 0; font-size: 0.88em; line-height: 1.45; }
     .md blockquote {
       margin: 8px 0; padding: 4px 12px; border-left: 3px solid var(--border); color: var(--muted);
     }
-    .md a { color: #60a5fa; }
+    .md a { color: var(--link); }
     .md hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
     .md strong { font-weight: 600; }
 
     /* ---- inspect footer + run inspector modal ---- */
-    .inspect-footer {
-      margin-top: 8px; font-size: 12px; color: var(--muted); cursor: pointer;
-      display: inline-flex; align-items: center; gap: 6px; user-select: none;
+    /* ---- message action bar (copy / inspect) ---- */
+    .msg-actions {
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px;
     }
-    .inspect-footer:hover { color: var(--user); }
+    .msg-action {
+      display: inline-flex; align-items: center; gap: 6px;
+      background: none; border: 1px solid transparent; color: var(--muted);
+      border-radius: 7px; padding: 3px 8px; font: inherit; font-size: 12px;
+      cursor: pointer; user-select: none;
+      transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+    }
+    .msg-action:hover { color: var(--text); background: var(--panel-2); }
+    .msg-action:focus-visible { outline: 2px solid var(--user); outline-offset: 2px; }
+    .msg-action.copied { color: var(--accent); }
+    .ma-icon { display: inline-flex; align-items: center; }
+
+    /* ---- code-block copy button (hover-revealed, top-right of each block) ---- */
+    .md pre { position: relative; }
+    .code-copy {
+      position: absolute; top: 8px; right: 8px;
+      display: inline-flex; align-items: center; gap: 5px;
+      background: var(--panel-2); color: var(--muted);
+      border: 1px solid var(--border); border-radius: 7px;
+      padding: 3px 8px; font: inherit; font-size: 11.5px;
+      cursor: pointer; user-select: none; opacity: 0;
+      transition: opacity 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+    .md pre:hover .code-copy,
+    .md pre:focus-within .code-copy,
+    .code-copy:focus-visible { opacity: 1; }
+    .code-copy:hover { color: var(--text); border-color: var(--user); }
+    .code-copy.copied { color: var(--accent); border-color: var(--accent); opacity: 1; }
     .inspector-modal {
       position: fixed; inset: 0; z-index: 50; display: flex;
       align-items: center; justify-content: center; background: rgba(0,0,0,0.55);
@@ -297,6 +446,19 @@
     }
     .insp-task { font-weight: 600; font-size: 13px; margin-bottom: 6px; }
     .insp-result { font-size: 13px; color: var(--text); }
+
+    /* ---- in-app confirm dialog (replaces native confirm()) ---- */
+    .confirm-box {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+      width: min(420px, 92vw); padding: 20px;
+      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.5);
+      animation: modalIn 0.2s ease both;
+    }
+    .confirm-title { font-weight: 600; font-size: 16px; margin-bottom: 8px; }
+    .confirm-msg { color: var(--muted); font-size: 14px; line-height: 1.5; margin-bottom: 18px; }
+    .confirm-actions { display: flex; justify-content: flex-end; gap: 10px; }
+    .btn.danger { background: var(--danger); border-color: var(--danger); color: #fff; font-weight: 600; }
+    .btn.danger:hover { background: #dc2626; border-color: #dc2626; }
 
     footer {
       border-top: 1px solid var(--border);
@@ -324,8 +486,112 @@
       padding: 0 22px;
       font-weight: 600;
       cursor: pointer;
+      transition: background 0.15s ease, transform 0.05s ease;
     }
+    #send:hover:not(:disabled) { background: var(--user-hover); }
+    #send:active:not(:disabled) { transform: translateY(1px); }
     #send:disabled { opacity: 0.5; cursor: not-allowed; }
+    /* While a turn is generating, Send becomes a red Stop button. */
+    #send.is-stop { background: var(--danger); }
+    #send.is-stop:hover:not(:disabled) { background: #dc2626; }
+
+    /* ======================================================================
+       Visual polish pass — scrollbars, depth, focus, motion. Additive only:
+       these refine the finished UI without changing layout or behavior.
+       ====================================================================== */
+
+    /* ---- themed scrollbars (the default light ones clash with the dark UI) ---- */
+    #log, #session-list, #inspector-body, #input {
+      scrollbar-width: thin;                 /* Firefox */
+      scrollbar-color: var(--border) transparent;
+    }
+    #log::-webkit-scrollbar,
+    #session-list::-webkit-scrollbar,
+    #inspector-body::-webkit-scrollbar,
+    #input::-webkit-scrollbar { width: 10px; }
+    #log::-webkit-scrollbar-thumb,
+    #session-list::-webkit-scrollbar-thumb,
+    #inspector-body::-webkit-scrollbar-thumb,
+    #input::-webkit-scrollbar-thumb {
+      background: var(--border);
+      border: 3px solid transparent;
+      background-clip: padding-box;
+      border-radius: 999px;
+    }
+    #log::-webkit-scrollbar-thumb:hover,
+    #session-list::-webkit-scrollbar-thumb:hover,
+    #inspector-body::-webkit-scrollbar-thumb:hover { background: var(--muted); background-clip: padding-box; }
+    ::-webkit-scrollbar-track { background: transparent; }
+
+    /* ---- text selection (auto-derived from the active accent) ---- */
+    ::selection { background: color-mix(in srgb, var(--user) 30%, transparent); }
+
+    /* ---- theme picker (header button + popover menu) ---- */
+    .theme-wrap { position: relative; display: flex; }
+    #theme-menu {
+      position: absolute; top: calc(100% + 8px); right: 0;
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 10px; padding: 6px; min-width: 200px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4); z-index: 40;
+      display: flex; flex-direction: column; gap: 2px;
+      animation: msgIn 0.15s ease both;
+    }
+    #theme-menu[hidden] { display: none; }
+    .theme-item {
+      display: flex; align-items: center; gap: 10px;
+      background: none; border: 1px solid transparent; color: var(--text);
+      border-radius: 8px; padding: 7px 9px; font: inherit; font-size: 13px;
+      cursor: pointer; text-align: left; width: 100%;
+    }
+    .theme-item:hover { background: var(--panel-2); }
+    .theme-item.active { border-color: var(--user); }
+    .theme-swatch {
+      display: inline-flex; flex: none; border-radius: 5px;
+      overflow: hidden; border: 1px solid var(--border);
+    }
+    .theme-swatch i { width: 13px; height: 18px; display: block; }
+    .theme-name { flex: 1; }
+    .theme-check { color: var(--user); opacity: 0; font-size: 13px; }
+    .theme-item.active .theme-check { opacity: 1; }
+
+    /* ---- depth: lift the floating surfaces off the background ---- */
+    body.sidebar-open #sidebar { box-shadow: 4px 0 24px rgba(0, 0, 0, 0.35); }
+    .inspector-box { box-shadow: 0 18px 50px rgba(0, 0, 0, 0.5); }
+    .msg.user { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25); }
+    footer { background: var(--bg); }
+
+    /* ---- clearer keyboard focus (visible only for keyboard users) ---- */
+    .btn:focus-visible,
+    .btn-mini:focus-visible,
+    #send:focus-visible,
+    .session-item:focus-visible {
+      outline: 2px solid var(--user);
+      outline-offset: 2px;
+    }
+    .session-item:focus-visible { outline-offset: -2px; border-radius: 8px; }
+
+    /* ---- entrance animations ---- */
+    @keyframes msgIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes modalIn {
+      from { opacity: 0; transform: translateY(8px) scale(0.98); }
+      to   { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+    .msg, details.plan { animation: msgIn 0.22s ease both; }
+    .inspector-modal:not([hidden]) { animation: fadeIn 0.15s ease both; }
+    .inspector-box { animation: modalIn 0.2s ease both; }
+
+    /* ---- respect users who ask for less motion ---- */
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.001ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.001ms !important;
+      }
+    }
   </style>
 </head>
 <body>
@@ -335,6 +601,10 @@
     <h1>LocalHostAiProject</h1>
     <span class="sub">fully local · plan → generate → write</span>
     <div id="status" title="backend health"><span class="dot"></span><span id="status-text">checking…</span></div>
+    <div class="theme-wrap">
+      <button id="theme-btn" class="btn" title="Change theme" aria-haspopup="true" aria-expanded="false">🎨 Theme</button>
+      <div id="theme-menu" hidden></div>
+    </div>
   </header>
 
   <div class="body">
@@ -348,7 +618,10 @@
     <div id="scrim"></div>
 
     <main id="main">
-      <div id="log"></div>
+      <div id="chat-area">
+        <div id="log"></div>
+        <button id="jump-latest" hidden>↓ Latest</button>
+      </div>
       <footer>
         <textarea id="input" rows="1" placeholder="Ask something…  (Enter to send, Shift+Enter for newline)"></textarea>
         <button id="send">Send</button>
@@ -363,6 +636,17 @@
         <button id="inspector-close" class="btn-mini">Close</button>
       </div>
       <div id="inspector-body"></div>
+    </div>
+  </div>
+
+  <div id="confirm-modal" class="inspector-modal" hidden>
+    <div class="confirm-box" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+      <div class="confirm-title" id="confirm-title">Are you sure?</div>
+      <div class="confirm-msg" id="confirm-msg"></div>
+      <div class="confirm-actions">
+        <button id="confirm-cancel" class="btn">Cancel</button>
+        <button id="confirm-ok" class="btn danger">Delete</button>
+      </div>
     </div>
   </div>
 
