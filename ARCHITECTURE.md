@@ -244,6 +244,14 @@ port, so they'd otherwise clash. Every host port is overridable via `.env`
 In production you'd drop most host port mappings and keep only the frontend +
 backend public.
 
+**Reaching it from another device on the LAN.** The host ports bind to `0.0.0.0`,
+so other devices on the same network can connect using the host's **LAN IP**
+(`http://<LAN-IP>:<FRONTEND_PORT>`) rather than `localhost`. The frontend derives
+its backend URL from `location.hostname`, so loading via the LAN IP routes API
+calls to the same host with no config — but the **backend port must be reachable
+too**, which means opening both ports in the host firewall. See the *Reaching it
+from your phone* section in the [README](README.md) for the full walkthrough.
+
 ---
 
 ## 7. Repository Layout

@@ -6,10 +6,26 @@ Planner, Generator, and Writer, persisting state in **PostgreSQL** (managed via
 **pgAdmin**). Most services run in Docker Compose; the llama.cpp server runs
 natively on the host so it can use the GPU.
 
-**One local model, multiple roles:** the same model (GPU via Vulkan;
+**One local model, multiple roles:** the same model (GPU via Vulkan; default
 `Qwen2.5-14B-Instruct`) plans a query, generates the subtask results, and writes
-the final answer. **No cloud, no API keys, no per-query cost — nothing leaves the
-machine.**
+the final answer. The model is **swappable** — any instruct/chat GGUF works, since
+the backend talks to it over an OpenAI-compatible API and never hardcodes the
+model (see [Swapping the model](#swapping-the-model)). **No cloud, no API keys, no
+per-query cost — nothing leaves the machine.**
+
+## Requirements
+
+> **Windows only.** This project supports **Windows 10/11** and is not supported on
+> Linux or macOS. The model-server tooling — the [`scripts/start-ai.ps1`](scripts/start-ai.ps1)
+> / [`stop-ai.ps1`](scripts/stop-ai.ps1) helpers, the VS Code tasks, and the setup
+> instructions below — is PowerShell/Windows-specific, and the LAN and firewall
+> steps assume Windows. Run it on Windows.
+
+- **Windows 10 or 11**
+- **Docker Desktop** (with the WSL2 backend) — runs Postgres, pgAdmin, the backend, and the frontend
+- **llama.cpp `llama-server`** (Vulkan Windows build) running natively on the host for GPU access
+- A **GGUF instruct model** (default `Qwen2.5-14B-Instruct-Q4_K_M`)
+- A **GPU with enough VRAM** for the chosen model (~9 GB for the 14B default)
 
 ## Status
 
@@ -61,6 +77,46 @@ docker compose down -v      # stop + WIPE data (re-runs init.sql next time)
 > overrides; if you hit a "port is already allocated" error, set that variable in
 > your `.env`.
 
+## Reaching it from your phone (or another device on your Wi-Fi)
+
+The URLs above use `localhost`, which always means *the device the browser is
+running on* — so typing `localhost:8080` on your phone asks the **phone** for a
+server it isn't running, and the connection is refused. To reach the app from
+another device on the same network, use your host machine's **LAN IP** instead.
+
+1. **Find the host's LAN IP.** On Windows run `ipconfig` and look for the
+   `IPv4 Address` on your active Wi-Fi/Ethernet adapter — it looks like
+   `192.168.x.x` or `10.0.x.x`. Ignore `127.0.0.1` and any Docker/WSL virtual
+   adapter (those are usually `172.x.x.x`).
+2. **Browse to it from the phone:** `http://<LAN-IP>:<FRONTEND_PORT>` — e.g.
+   `http://192.168.0.241:8080` (or `:8090` on a machine that overrides
+   `FRONTEND_PORT`). Use **`http`**, not `https`, and the **IP**, not `localhost`.
+3. **Open the Windows Firewall** for the frontend **and** backend ports. The page
+   loads from the frontend port, but the browser then calls the backend directly
+   (the frontend derives the API URL from the hostname you loaded it with), so
+   **both** ports must be reachable. In an **Administrator** PowerShell:
+
+   ```powershell
+   New-NetFirewallRule -DisplayName "LocalHostAi frontend" -Direction Inbound -Protocol TCP -LocalPort 8080 -Action Allow -Profile Private
+   New-NetFirewallRule -DisplayName "LocalHostAi backend"  -Direction Inbound -Protocol TCP -LocalPort 3000 -Action Allow -Profile Private
+   ```
+
+   Match `LocalPort` to your actual `FRONTEND_PORT` / `BACKEND_PORT`. The rules are
+   scoped to the **Private** profile (trusted home networks) on purpose — make sure
+   Windows has the network set to *Private*, not *Public*, or the rule won't apply.
+
+**Checklist if it still refuses to connect:** phone is on the **same Wi-Fi**;
+the network is marked **Private**; the router doesn't have "AP/client isolation"
+(common on guest networks); and you're using the IP, not `localhost`. Note the
+LAN IP is often DHCP-assigned and can change on reboot — re-check with `ipconfig`,
+or set a DHCP reservation for a stable address.
+
+> **LAN-only by design.** This works for devices on your local network, not over
+> cellular or from outside the house — which is the point of an all-local build:
+> the model and your data never leave the machine. Exposing it to the public
+> internet would need a tunnel (Tailscale, ngrok) or port-forwarding, which is
+> **not recommended** for a local LLM.
+
 ## Why the LLM server isn't in Docker
 
 This project is **containerized by design** — every component is a Docker Compose
@@ -88,8 +144,10 @@ The model lives in GPU VRAM only while `llama-server` is running. "Start" loads 
 1. Download the llama.cpp **Vulkan** Windows build and unzip it
    (e.g. to `G:\llamacpp`) — <https://github.com/ggml-org/llama.cpp/releases>
    (asset `llama-*-bin-win-vulkan-x64.zip`).
-2. Download a GGUF instruct model (the default is `Qwen2.5-14B-Instruct-Q4_K_M`)
-   into that folder's `models/` subdirectory.
+2. Download a GGUF **instruct/chat** model (the default is
+   `Qwen2.5-14B-Instruct-Q4_K_M`) into that folder's `models/` subdirectory. Any
+   instruct GGUF works — see [Swapping the model](#swapping-the-model) for how to
+   pick one and what changes.
 3. Tell the scripts where those are — either **edit the paths** at the top of
    [`scripts/start-ai.ps1`](scripts/start-ai.ps1), or set environment variables:
    ```powershell
@@ -112,6 +170,33 @@ OpenAI-compatible API at <http://localhost:8081/v1>.
 > *Want a clickable button instead of the Run Task menu?* Install the
 > **`actboy168.tasks`** VS Code extension — it surfaces tasks as status-bar
 > buttons.
+
+## Swapping the model
+
+`Qwen2.5-14B-Instruct` is the **default, not a hard dependency.** The backend
+reaches the model over llama.cpp's OpenAI-compatible API and never names a
+specific model — `LLM_MODEL` is a throwaway string that `llama-server` ignores
+(it serves whatever GGUF it was launched with). So switching models means changing
+**one thing**: the GGUF that `llama-server` loads.
+
+**How:** point `LLAMA_MODEL` (or the path in [`scripts/start-ai.ps1`](scripts/start-ai.ps1))
+at a different `.gguf` and restart the AI. No backend, `.env`, or Docker change is
+needed; the model's chat template is read from the GGUF and applied automatically.
+
+**Requirement:** it must be an **instruct/chat** model. A base/completion GGUF has
+no chat template and won't follow the Planner/Writer instructions.
+
+**What changes when you swap:**
+
+| Factor | Effect |
+|--------|--------|
+| Size / quantization | Drives VRAM. ~7B Q4 ≈ 5 GB; 14B Q4 ≈ 9 GB; 32B Q4 ≈ 20 GB+. Too big spills to CPU and slows down. |
+| Model capability | A smaller model gives weaker plans and answers — but the pipeline degrades gracefully (the Planner falls back to a single subtask if a model can't produce clean JSON). |
+| Context window | Prior conversation turns are fed to the Planner; a small-context model truncates long chats. Match `llama-server -c` to the model's trained context. |
+
+**Suggested picks:** lighter/faster — `Qwen2.5-7B-Instruct` or `Llama-3.1-8B-Instruct`
+(Q4_K_M, ~5 GB); higher quality — `Qwen2.5-32B-Instruct` (Q4, ~20 GB). After
+swapping, confirm it loaded with `curl http://localhost:8081/v1/models`.
 
 ## Documentation
 

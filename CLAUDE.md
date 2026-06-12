@@ -16,7 +16,7 @@ This file is read in two contexts:
 - Most services run in **Docker Compose**; the llama.cpp server runs natively on the host (for GPU access).
 
 **Fully local — one model, multiple roles (the core design):**
-- A single local llama.cpp model (GPU via Vulkan; `Qwen2.5-14B-Instruct` GGUF) plays every role — Planner, Generator, Writer — via role-specific prompts.
+- A single local llama.cpp model (GPU via Vulkan; default `Qwen2.5-14B-Instruct` GGUF — swappable for any instruct/chat GGUF, since the backend never hardcodes the model) plays every role — Planner, Generator, Writer — via role-specific prompts.
 - **No cloud, no API keys, no per-query cost, nothing leaves the machine.**
 
 Repo: https://github.com/JoeyLarson/LocalHostAiProject.git  
@@ -31,7 +31,7 @@ Status: greenfield; DB layer (build-order layers 1–3) implemented.
 | Frontend | Plain HTML + vanilla JS, served by nginx |
 | Backend | Python 3.11, FastAPI, Uvicorn, Pydantic |
 | Agents | the local model via `llm_client.py` — no cloud SDK |
-| Local LLM | llama.cpp `llama-server` (Vulkan) on host; model `Qwen2.5-14B-Instruct` (GGUF Q4_K_M) |
+| Local LLM | llama.cpp `llama-server` (Vulkan) on host; default model `Qwen2.5-14B-Instruct` (GGUF Q4_K_M) — any instruct GGUF works |
 | LLM client | `openai` Python library pointed at `LLM_BASE_URL` (`http://host.docker.internal:8081/v1`) |
 | Database | PostgreSQL 16, `asyncpg` connection pool |
 | DB admin | pgAdmin 4 |
@@ -71,6 +71,10 @@ LocalHostAiProject/
 ---
 
 ## Environment & Running
+
+**Platform: Windows only.** This project supports Windows 10/11 and is not
+supported on Linux or macOS — the model-server tooling (`scripts/*.ps1`, the VS
+Code tasks) and the setup/LAN/firewall instructions are Windows-specific.
 
 **Start all services:**
 ```bash

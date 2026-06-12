@@ -20,6 +20,7 @@ const sidebarBtn = document.getElementById("open-chats");
 const newChatBtn = document.getElementById("new-chat");
 const sessionListEl = document.getElementById("session-list");
 const deleteAllBtn = document.getElementById("delete-all");
+const sidebar = document.getElementById("sidebar");
 const scrim = document.getElementById("scrim");
 const inspector = document.getElementById("inspector");
 const inspectorBody = document.getElementById("inspector-body");
@@ -67,6 +68,43 @@ function el(tag, className, text) {
   return node;
 }
 
+// --- modal focus management ------------------------------------------------
+// Keep keyboard focus inside an open modal (Tab wraps at the edges) and return
+// focus to whatever triggered it when it closes — WCAG 2.4.3 / 2.1.2. Only one
+// modal is ever open at a time, so a single active-trap slot is enough.
+const FOCUSABLE_SEL =
+  'a[href], button:not([disabled]), textarea, input:not([disabled]), select, [tabindex]:not([tabindex="-1"])';
+let activeTrap = null;
+
+function focusablesIn(container) {
+  // Visible focusables only (a 0×0 / display:none control can't take focus).
+  return [...container.querySelectorAll(FOCUSABLE_SEL)].filter(
+    (n) => n.offsetWidth > 0 || n.offsetHeight > 0 || n === document.activeElement
+  );
+}
+function trapFocus(container, initial) {
+  const prevFocus = document.activeElement;
+  const onKey = (e) => {
+    if (e.key !== "Tab") return;
+    const items = focusablesIn(container);
+    if (!items.length) return;
+    const first = items[0], last = items[items.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  };
+  container.addEventListener("keydown", onKey);
+  activeTrap = { container, prevFocus, onKey };
+  const target = initial || focusablesIn(container)[0];
+  if (target) target.focus();
+}
+function releaseFocus() {
+  if (!activeTrap) return;
+  const { container, prevFocus, onKey } = activeTrap;
+  container.removeEventListener("keydown", onKey);
+  activeTrap = null;
+  if (prevFocus && typeof prevFocus.focus === "function") prevFocus.focus();
+}
+
 // Render Markdown (XSS-safe via markdown.js) into a node, falling back to text.
 function mdInto(node, text) {
   node.classList.add("md");
@@ -95,7 +133,14 @@ const STARTER_PROMPTS = [
 function showEmptyHint() {
   clearLog();
   const wrap = el("div", "empty-state");
-  wrap.appendChild(el("div", "empty-logo", "✦"));
+  const logoBox = el("div", "empty-logo");
+  const logoImg = el("img");
+  logoImg.src = "logo-64.png";
+  logoImg.alt = "";
+  logoImg.width = 40;
+  logoImg.height = 40;
+  logoBox.appendChild(logoImg);
+  wrap.appendChild(logoBox);
   wrap.appendChild(el("h2", null, "What can I help you with?"));
   wrap.appendChild(el("p", "empty-sub",
     "Fully local · plan → generate → write. Pick a starter below or type your own."));
@@ -274,10 +319,12 @@ function openInspector(run) {
   }
   decorateCodeBlocks(inspectorBody);
   inspector.hidden = false;
+  trapFocus(inspector, inspectorClose); // move focus in + keep Tab inside
 }
 
 function closeInspector() {
   inspector.hidden = true;
+  releaseFocus(); // return focus to whatever opened the inspector
 }
 function addError(text) {
   removeEmptyHint();
@@ -406,10 +453,17 @@ function jumpToLatest() {
 // --- sidebar (past chats) --------------------------------------------------
 function openSidebar() {
   document.body.classList.add("sidebar-open");
+  if (sidebar) sidebar.inert = false; // re-enable focus into the now-visible drawer
   loadSessions();
 }
 function closeSidebar() {
   document.body.classList.remove("sidebar-open");
+  // Don't strand focus on the off-screen drawer: pull it back to the toggle,
+  // then mark the drawer inert so Tab can't reach its (hidden) contents.
+  if (sidebar) {
+    if (sidebar.contains(document.activeElement) && sidebarBtn) sidebarBtn.focus();
+    sidebar.inert = true;
+  }
 }
 function toggleSidebar() {
   if (document.body.classList.contains("sidebar-open")) closeSidebar();
@@ -444,23 +498,37 @@ function renderSessionList(sessions) {
     return;
   }
   for (const s of sessions) {
+    const title = s.title || "Untitled chat";
     const item = el("div", "session-item");
+    // The row is a custom control, so spell out the button semantics keyboard
+    // and screen-reader users rely on (the CSS focus-visible ring already exists).
+    item.setAttribute("role", "button");
+    item.tabIndex = 0;
+    item.setAttribute("aria-label", `Open chat: ${title}`);
     if (s.id === currentSessionId) item.classList.add("active");
 
     const main = el("div", "session-main");
-    main.appendChild(el("div", "session-title", s.title || "Untitled chat"));
+    main.appendChild(el("div", "session-title", title));
     main.appendChild(el("div", "when", relativeTime(s.updated_at)));
     item.appendChild(main);
 
     const del = el("button", "session-del", "×");
     del.title = "Delete this chat";
+    del.setAttribute("aria-label", `Delete chat: ${title}`); // "×" alone reads as nothing useful
     del.addEventListener("click", (e) => {
       e.stopPropagation(); // don't also trigger "load this chat"
-      deleteChat(s.id, s.title || "this chat");
+      deleteChat(s.id, title);
     });
     item.appendChild(del);
 
     item.addEventListener("click", () => loadChat(s.id));
+    item.addEventListener("keydown", (e) => {
+      if (e.target !== item) return; // keys from the inner delete button are its own
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault(); // Space would otherwise scroll the list
+        loadChat(s.id);
+      }
+    });
     sessionListEl.appendChild(item);
   }
 }
@@ -475,12 +543,13 @@ function askConfirm({ title = "Are you sure?", message = "", okLabel = "Confirm"
     confirmOk.textContent = okLabel;
     confirmModal.hidden = false;
     confirmResolver = resolve;
-    confirmOk.focus(); // Enter confirms, Esc cancels
+    trapFocus(confirmModal, confirmOk); // focus OK, keep Tab inside; Enter confirms, Esc cancels
   });
 }
 function closeConfirm(result) {
   if (!confirmModal) return;
   confirmModal.hidden = true;
+  releaseFocus(); // return focus to the control that triggered the dialog
   const resolve = confirmResolver;
   confirmResolver = null;
   if (resolve) resolve(result);
@@ -688,6 +757,38 @@ on(sidebarBtn, "click", toggleSidebar);
 on(newChatBtn, "click", newChat);
 on(deleteAllBtn, "click", deleteAllChats);
 on(scrim, "click", closeSidebar);
+
+// Mobile edge-swipe: drag right from the left edge of the screen to open the
+// chats drawer; swipe left while it's open to close it. Commit-on-release
+// (we judge the net horizontal travel at touchend) keeps it from fighting
+// native vertical scroll — all listeners stay passive, nothing is prevented.
+(function () {
+  const EDGE = 28;     // an opening swipe must start within this many px of the left edge
+  const THRESH = 50;   // required horizontal travel (px) to commit the gesture
+  let startX = 0, startY = 0, tracking = false, wasOpen = false;
+
+  document.addEventListener("touchstart", (e) => {
+    if (e.touches.length !== 1) { tracking = false; return; }
+    const t = e.touches[0];
+    startX = t.clientX; startY = t.clientY;
+    wasOpen = document.body.classList.contains("sidebar-open");
+    // Track an opening swipe only if it starts at the left edge; while the
+    // drawer is open, track anywhere so a leftward swipe can close it.
+    tracking = wasOpen || startX <= EDGE;
+  }, { passive: true });
+
+  document.addEventListener("touchend", (e) => {
+    if (!tracking) return;
+    tracking = false;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - startX, dy = t.clientY - startY;
+    // Ignore taps and anything more vertical than horizontal.
+    if (Math.abs(dx) < THRESH || Math.abs(dx) <= Math.abs(dy)) return;
+    if (dx > 0 && !wasOpen) openSidebar();
+    else if (dx < 0 && wasOpen) closeSidebar();
+  }, { passive: true });
+})();
+
 on(inspectorClose, "click", closeInspector);
 on(inspector, "click", (e) => { if (e.target === inspector) closeInspector(); });
 

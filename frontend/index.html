@@ -3,7 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <link rel="icon" href="data:," />
+  <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png" />
+  <link rel="icon" type="image/png" sizes="16x16" href="favicon-16.png" />
+  <link rel="apple-touch-icon" href="apple-touch-icon.png" />
   <title>LocalHostAiProject</title>
   <!-- Apply the saved theme before first paint so there's no flash of the
        default theme on load. The picker UI is wired up later in app.js. -->
@@ -85,7 +87,9 @@
       font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
       background: var(--bg);
       color: var(--text);
-      height: 100vh;
+      height: 100vh;        /* fallback for browsers without dvh */
+      height: 100dvh;       /* track the *visible* viewport so the header isn't
+                               hidden behind mobile browser chrome (address bar) */
       display: flex;
       flex-direction: column;
       overflow: hidden;
@@ -102,6 +106,14 @@
     }
     header h1 { font-size: 15px; margin: 0; font-weight: 600; }
     header .sub { color: var(--muted); font-size: 12px; }
+    /* Brand lockup: logo + wordmark sit tighter together than the header's
+       general gap, so they read as a single mark. min-width:0 lets the title
+       truncate on narrow screens instead of overflowing. */
+    .brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .brand-logo {
+      width: 22px; height: 22px; flex: none; display: block;
+      filter: drop-shadow(0 0 5px color-mix(in srgb, var(--user) 45%, transparent));
+    }
     .btn {
       background: var(--panel-2);
       color: var(--text);
@@ -248,8 +260,10 @@
       border-radius: 16px;
       background: var(--panel-2);
       border: 1px solid var(--border);
-      color: var(--user);
-      font-size: 26px;
+    }
+    .empty-logo img {
+      width: 40px; height: 40px; display: block;
+      filter: drop-shadow(0 0 6px color-mix(in srgb, var(--user) 40%, transparent));
     }
     .empty-state h2 { margin: 0 0 6px; font-size: 22px; font-weight: 600; }
     .empty-sub { margin: 0 0 24px; color: var(--muted); font-size: 14px; }
@@ -289,8 +303,9 @@
       border-radius: 14px 14px 2px 14px;
       white-space: pre-wrap;
     }
-    /* Copy action lives inside the blue user bubble — tint it for legibility. */
-    .msg.user .msg-actions { margin-top: 6px; }
+    /* Copy action lives inside the blue user bubble — tint it for legibility,
+       and align it to the right (the bubble's tail is on the bottom-right). */
+    .msg.user .msg-actions { margin-top: 6px; justify-content: flex-end; }
     .msg.user .msg-action { color: rgba(255, 255, 255, 0.7); }
     .msg.user .msg-action:hover { color: #fff; background: rgba(255, 255, 255, 0.15); }
     .msg.user .msg-action.copied { color: #fff; }
@@ -584,6 +599,35 @@
     .inspector-modal:not([hidden]) { animation: fadeIn 0.15s ease both; }
     .inspector-box { animation: modalIn 0.2s ease both; }
 
+    /* ======================================================================
+       Responsive / mobile — the desktop layout is fixed-width. The subtitle
+       drops first; below ~640px the header buttons collapse to their leading
+       icon, the sidebar drawer widens to near-full, the status keeps only its
+       health dot, and padding tightens so the chat keeps room on a phone.
+       ====================================================================== */
+    @media (max-width: 720px) {
+      header .sub { display: none; }   /* least essential — first to go */
+    }
+    @media (max-width: 640px) {
+      header { padding: 9px 12px; gap: 8px; }
+      /* Let the title truncate rather than overflow the single-line header. */
+      header h1 { font-size: 14px; min-width: 0; overflow: hidden;
+                  text-overflow: ellipsis; white-space: nowrap; }
+      /* Collapse the labelled buttons down to just their icon. */
+      header .btn .btn-label { display: none; }
+      header .btn { padding: 7px 10px; }
+      header .btn .btn-icon { font-size: 15px; }
+      /* Health indicator keeps the dot; the text label is redundant here. */
+      #status-text { display: none; }
+      #status { gap: 0; }
+      /* Drawer covers most of the screen on a phone. */
+      #sidebar { width: min(86vw, 320px); }
+      /* Tighten the chat column and composer to reclaim horizontal space. */
+      #log { padding: 14px 12px; }
+      footer { padding: 10px 12px; gap: 8px; }
+      #send { padding: 0 16px; }
+    }
+
     /* ---- respect users who ask for less motion ---- */
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after {
@@ -596,19 +640,22 @@
 </head>
 <body>
   <header>
-    <button id="open-chats" class="btn" title="Browse past chats">☰ Old chats</button>
-    <button id="new-chat" class="btn primary" title="Start a new chat">＋ New chat</button>
-    <h1>LocalHostAiProject</h1>
+    <button id="open-chats" class="btn" title="Browse past chats" aria-label="Browse past chats"><span class="btn-icon" aria-hidden="true">☰</span> <span class="btn-label">Old chats</span></button>
+    <button id="new-chat" class="btn primary" title="Start a new chat" aria-label="Start a new chat"><span class="btn-icon" aria-hidden="true">＋</span> <span class="btn-label">New chat</span></button>
+    <div class="brand">
+      <img class="brand-logo" src="logo-64.png" alt="" width="22" height="22" decoding="async" />
+      <h1>LocalHostAiProject</h1>
+    </div>
     <span class="sub">fully local · plan → generate → write</span>
-    <div id="status" title="backend health"><span class="dot"></span><span id="status-text">checking…</span></div>
+    <div id="status" title="backend health" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span id="status-text">checking…</span></div>
     <div class="theme-wrap">
-      <button id="theme-btn" class="btn" title="Change theme" aria-haspopup="true" aria-expanded="false">🎨 Theme</button>
+      <button id="theme-btn" class="btn" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false"><span class="btn-icon" aria-hidden="true">🎨</span> <span class="btn-label">Theme</span></button>
       <div id="theme-menu" hidden></div>
     </div>
   </header>
 
   <div class="body">
-    <aside id="sidebar">
+    <aside id="sidebar" aria-label="Past chats" inert>
       <div class="sidebar-head">
         <span>Chats</span>
         <button id="delete-all" class="btn-mini" title="Delete all chats">Delete all</button>
@@ -630,9 +677,9 @@
   </div>
 
   <div id="inspector" class="inspector-modal" hidden>
-    <div class="inspector-box">
+    <div class="inspector-box" role="dialog" aria-modal="true" aria-labelledby="inspector-title">
       <div class="inspector-head">
-        <span>Run details</span>
+        <span id="inspector-title">Run details</span>
         <button id="inspector-close" class="btn-mini">Close</button>
       </div>
       <div id="inspector-body"></div>
@@ -640,7 +687,7 @@
   </div>
 
   <div id="confirm-modal" class="inspector-modal" hidden>
-    <div class="confirm-box" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="confirm-box" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-msg">
       <div class="confirm-title" id="confirm-title">Are you sure?</div>
       <div class="confirm-msg" id="confirm-msg"></div>
       <div class="confirm-actions">
