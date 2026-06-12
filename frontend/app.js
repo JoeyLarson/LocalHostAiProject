@@ -24,6 +24,14 @@ const scrim = document.getElementById("scrim");
 const inspector = document.getElementById("inspector");
 const inspectorBody = document.getElementById("inspector-body");
 const inspectorClose = document.getElementById("inspector-close");
+const themeBtn = document.getElementById("theme-btn");
+const themeMenu = document.getElementById("theme-menu");
+const jumpBtn = document.getElementById("jump-latest");
+const confirmModal = document.getElementById("confirm-modal");
+const confirmTitle = document.getElementById("confirm-title");
+const confirmMsg = document.getElementById("confirm-msg");
+const confirmOk = document.getElementById("confirm-ok");
+const confirmCancel = document.getElementById("confirm-cancel");
 
 // Null-safe event wiring: if a browser extension (e.g. an ad/cosmetic blocker)
 // strips an element from the DOM, a missing element must NOT crash the whole
@@ -70,25 +78,164 @@ function clearLog() {
   log.innerHTML = "";
 }
 
+// Curated starter prompts shown on a fresh chat. Static (not model-generated)
+// so the empty state is instant — pick one to fire it off immediately. They
+// lean multi-part to show off the plan → generate → write pipeline.
+const STARTER_PROMPTS = [
+  { icon: "🗺️", title: "Plan a trip",
+    prompt: "Plan a 3-day trip to Tokyo with food, sights, and a rough daily budget." },
+  { icon: "🧠", title: "Explain a concept",
+    prompt: "Explain how vector databases work and when you'd want to use one." },
+  { icon: "⚖️", title: "Compare options",
+    prompt: "Compare PostgreSQL and MongoDB for the backend of a chat application." },
+  { icon: "✍️", title: "Draft a message",
+    prompt: "Draft a friendly launch announcement email for a new local-first AI app." },
+];
+
 function showEmptyHint() {
   clearLog();
-  log.appendChild(
-    el("div", "empty-hint", "Start a new conversation — ask anything below.")
-  );
+  const wrap = el("div", "empty-state");
+  wrap.appendChild(el("div", "empty-logo", "✦"));
+  wrap.appendChild(el("h2", null, "What can I help you with?"));
+  wrap.appendChild(el("p", "empty-sub",
+    "Fully local · plan → generate → write. Pick a starter below or type your own."));
+
+  const grid = el("div", "starter-grid");
+  for (const s of STARTER_PROMPTS) {
+    const card = el("button", "starter-card");
+    card.type = "button";
+    card.appendChild(el("span", "starter-icon", s.icon));
+    const txt = el("div", "starter-text");
+    txt.appendChild(el("div", "starter-title", s.title));
+    txt.appendChild(el("div", "starter-prompt", s.prompt));
+    card.appendChild(txt);
+    card.addEventListener("click", () => useStarter(s.prompt));
+    grid.appendChild(card);
+  }
+  wrap.appendChild(grid);
+  log.appendChild(wrap);
+}
+
+// Fill the input with a starter and send it (ignored if a turn is in flight).
+function useStarter(prompt) {
+  if (sendBtn.disabled) return;
+  input.value = prompt;
+  autoGrow();
+  sendMessage();
 }
 
 function addUser(text) {
   removeEmptyHint();
-  log.appendChild(el("div", "msg user", text));
+  const node = el("div", "msg user", text);
+  if ((text || "").trim()) addCopyAction(node, () => text); // copy sits inside the bubble
+  log.appendChild(node);
   scroll();
 }
 function addAssistant(text) {
   removeEmptyHint();
   const node = el("div", "msg assistant");
   mdInto(node, text || "");
+  decorateCodeBlocks(node);
+  if ((text || "").trim()) addCopyAction(node, () => text);
   log.appendChild(node);
   scroll();
   return node;
+}
+
+// --- copy + message actions ------------------------------------------------
+// A clean, theme-aware copy icon (uses currentColor so it follows the button).
+const COPY_SVG =
+  '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" ' +
+  'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+  '<rect x="9" y="9" width="11" height="11" rx="2"></rect>' +
+  '<path d="M5 15V5a2 2 0 0 1 2-2h10"></path></svg>';
+
+function copyIcon() {
+  const s = el("span", "ma-icon");
+  s.innerHTML = COPY_SVG; // static, app-owned markup — not user content
+  return s;
+}
+
+// Clipboard with a fallback for non-secure contexts (e.g. reaching the app via
+// a bare LAN IP over http, where navigator.clipboard is unavailable).
+async function copyText(text, btn) {
+  let ok = false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    } else {
+      ok = legacyCopy(text);
+    }
+  } catch (_) {
+    ok = legacyCopy(text);
+  }
+  flashCopied(btn, ok);
+}
+function legacyCopy(text) {
+  try {
+    const ta = el("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  } catch (_) {
+    return false;
+  }
+}
+// Briefly swap the button label to confirm, then restore it.
+function flashCopied(btn, ok) {
+  const labelEl = btn.querySelector(".ma-label") || btn;
+  if (labelEl.dataset.restoring) return; // ignore rapid re-clicks mid-flash
+  const prev = labelEl.textContent;
+  labelEl.dataset.restoring = "1";
+  labelEl.textContent = ok ? "Copied!" : "Press Ctrl+C";
+  btn.classList.toggle("copied", ok);
+  setTimeout(() => {
+    labelEl.textContent = prev;
+    btn.classList.remove("copied");
+    delete labelEl.dataset.restoring;
+  }, 1200);
+}
+
+// Add a "Copy" button to every code block in a rendered-markdown container.
+function decorateCodeBlocks(container) {
+  container.querySelectorAll("pre").forEach((pre) => {
+    if (pre.querySelector(":scope > .code-copy")) return; // already decorated
+    const code = pre.querySelector("code") || pre;
+    const btn = el("button", "code-copy");
+    btn.type = "button";
+    btn.appendChild(copyIcon());
+    btn.appendChild(el("span", "ma-label", "Copy"));
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      copyText(code.innerText, btn);
+    });
+    pre.appendChild(btn);
+  });
+}
+
+// The shared action row at the bottom of an assistant message (copy, inspect…).
+function actionsRow(messageEl) {
+  let row = messageEl.querySelector(":scope > .msg-actions");
+  if (!row) {
+    row = el("div", "msg-actions");
+    messageEl.appendChild(row);
+  }
+  return row;
+}
+function addCopyAction(messageEl, getText) {
+  const btn = el("button", "msg-action");
+  btn.type = "button";
+  btn.appendChild(copyIcon());
+  btn.appendChild(el("span", "ma-label", "Copy"));
+  btn.addEventListener("click", () => copyText(getText(), btn));
+  actionsRow(messageEl).appendChild(btn);
 }
 
 // --- run inspector ---------------------------------------------------------
@@ -98,9 +245,12 @@ function attachInspect(containerEl, run) {
   const n = io.length || plan.length;
   if (!n) return;
   const dur = run.duration_ms != null ? `${(run.duration_ms / 1000).toFixed(1)}s · ` : "";
-  const footer = el("div", "inspect-footer", `⚙ ${dur}${n} subtask${n === 1 ? "" : "s"} · inspect`);
-  footer.addEventListener("click", () => openInspector(run));
-  containerEl.appendChild(footer);
+  const btn = el("button", "msg-action");
+  btn.type = "button";
+  btn.appendChild(el("span", "ma-icon", "⚙"));
+  btn.appendChild(el("span", "ma-label", `${dur}${n} subtask${n === 1 ? "" : "s"} · inspect`));
+  btn.addEventListener("click", () => openInspector(run));
+  actionsRow(containerEl).appendChild(btn);
 }
 
 function openInspector(run) {
@@ -122,6 +272,7 @@ function openInspector(run) {
     card.appendChild(res);
     inspectorBody.appendChild(card);
   }
+  decorateCodeBlocks(inspectorBody);
   inspector.hidden = false;
 }
 
@@ -198,12 +349,16 @@ function startAssistantTurn() {
       scroll();
     },
     setDuration(ms) { run.duration_ms = ms; },
-    finish() {
+    finish(stopped) {
       wrap.classList.remove("streaming");
-      stage.innerHTML = `✓ ${plural(list.children.length)}`;
+      stage.innerHTML = stopped ? "⏹ Stopped" : `✓ ${plural(list.children.length)}`;
       pipeline.classList.add("done");
       if (!answerRaw.trim()) { answerEl.classList.remove("md"); answerEl.textContent = "(no answer)"; }
       run.subtask_io = run.subtask_io.filter(Boolean);
+      if (answerRaw.trim()) {
+        decorateCodeBlocks(answerEl);
+        addCopyAction(wrap, () => answerRaw);
+      }
       attachInspect(wrap, run);
       scroll();
     },
@@ -226,11 +381,26 @@ function handleEvent(ev, turn) {
   }
 }
 function removeEmptyHint() {
-  const hint = log.querySelector(".empty-hint");
+  const hint = log.querySelector(".empty-state");
   if (hint) hint.remove();
 }
+// Smart auto-scroll: only follow new content when the user is already near the
+// bottom. If they've scrolled up to read, we leave them be and surface a
+// "jump to latest" pill instead of yanking the viewport down on every token.
+let pinnedToBottom = true;
+function nearBottom(px = 120) {
+  return log.scrollHeight - log.scrollTop - log.clientHeight < px;
+}
+function updateJumpButton() {
+  if (jumpBtn) jumpBtn.hidden = pinnedToBottom;
+}
 function scroll() {
+  if (pinnedToBottom) log.scrollTop = log.scrollHeight;
+}
+function jumpToLatest() {
+  pinnedToBottom = true;
   log.scrollTop = log.scrollHeight;
+  updateJumpButton();
 }
 
 // --- sidebar (past chats) --------------------------------------------------
@@ -295,8 +465,34 @@ function renderSessionList(sessions) {
   }
 }
 
+// --- in-app confirm dialog (replaces the native confirm() popups) ----------
+let confirmResolver = null;
+function askConfirm({ title = "Are you sure?", message = "", okLabel = "Confirm" } = {}) {
+  if (!confirmModal) return Promise.resolve(window.confirm(message)); // graceful fallback
+  return new Promise((resolve) => {
+    confirmTitle.textContent = title;
+    confirmMsg.textContent = message;
+    confirmOk.textContent = okLabel;
+    confirmModal.hidden = false;
+    confirmResolver = resolve;
+    confirmOk.focus(); // Enter confirms, Esc cancels
+  });
+}
+function closeConfirm(result) {
+  if (!confirmModal) return;
+  confirmModal.hidden = true;
+  const resolve = confirmResolver;
+  confirmResolver = null;
+  if (resolve) resolve(result);
+}
+
 async function deleteChat(sessionId, label) {
-  if (!confirm(`Delete "${label}"? This cannot be undone.`)) return;
+  const ok = await askConfirm({
+    title: "Delete chat?",
+    message: `“${label}” will be permanently removed. This can't be undone.`,
+    okLabel: "Delete",
+  });
+  if (!ok) return;
   try {
     const res = await fetch(`${API_BASE}/sessions/${sessionId}`, { method: "DELETE" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -308,7 +504,12 @@ async function deleteChat(sessionId, label) {
 }
 
 async function deleteAllChats() {
-  if (!confirm("Delete ALL chats? This permanently removes every conversation and cannot be undone.")) return;
+  const ok = await askConfirm({
+    title: "Delete all chats?",
+    message: "Every conversation will be permanently removed. This can't be undone.",
+    okLabel: "Delete all",
+  });
+  if (!ok) return;
   try {
     const res = await fetch(`${API_BASE}/sessions`, { method: "DELETE" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -324,6 +525,7 @@ async function loadChat(sessionId) {
     const res = await fetch(`${API_BASE}/history/${sessionId}`);
     const data = await res.json();
     clearLog();
+    pinnedToBottom = true; // opening a chat lands at the latest turn
     setSessionId(sessionId);
     const assistantEls = [];
     for (const m of data.messages || []) {
@@ -388,21 +590,41 @@ async function checkHealth() {
   healthTimer = setTimeout(checkHealth, healthy ? 15000 : 3000);
 }
 
+// While a turn streams, the Send button becomes a Stop button that aborts the
+// in-flight request (which also cancels the server-side stream on disconnect).
+let isGenerating = false;
+let currentAbort = null;
+function setGenerating(on) {
+  isGenerating = on;
+  sendBtn.textContent = on ? "Stop" : "Send";
+  sendBtn.classList.toggle("is-stop", on);
+  sendBtn.disabled = false; // stays clickable so it can cancel
+  if (!on) currentAbort = null;
+}
+function stopGeneration() {
+  if (currentAbort) currentAbort.abort();
+}
+
 async function sendMessage() {
+  if (isGenerating) return;
   const message = input.value.trim();
   if (!message) return;
 
   input.value = "";
   autoGrow();
-  sendBtn.disabled = true;
+  pinnedToBottom = true; // sending always follows to the latest
   addUser(message);
   const turn = startAssistantTurn();
+  const ctrl = new AbortController();
+  currentAbort = ctrl;
+  setGenerating(true);
 
   try {
     const res = await fetch(`${API_BASE}/chat/stream`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message, session_id: currentSessionId }),
+      signal: ctrl.signal,
     });
 
     if (!res.ok || !res.body) {
@@ -437,9 +659,13 @@ async function sendMessage() {
     turn.finish();
     if (document.body.classList.contains("sidebar-open")) loadSessions();
   } catch (e) {
-    turn.fail(`Could not reach the backend at ${API_BASE}. Is it running?`);
+    if (e.name === "AbortError") {
+      turn.finish(true); // user hit Stop — keep the partial answer, mark it stopped
+    } else {
+      turn.fail(`Could not reach the backend at ${API_BASE}. Is it running?`);
+    }
   } finally {
-    sendBtn.disabled = false;
+    setGenerating(false);
     input.focus();
   }
 }
@@ -454,22 +680,125 @@ on(input, "input", autoGrow);
 on(input, "keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
-    sendMessage();
+    if (!isGenerating) sendMessage(); // don't queue a second turn mid-stream
   }
 });
-on(sendBtn, "click", sendMessage);
+on(sendBtn, "click", () => (isGenerating ? stopGeneration() : sendMessage()));
 on(sidebarBtn, "click", toggleSidebar);
 on(newChatBtn, "click", newChat);
 on(deleteAllBtn, "click", deleteAllChats);
 on(scrim, "click", closeSidebar);
 on(inspectorClose, "click", closeInspector);
 on(inspector, "click", (e) => { if (e.target === inspector) closeInspector(); });
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && inspector && !inspector.hidden) closeInspector();
+
+// Smart auto-scroll: track whether the user is pinned to the bottom.
+on(log, "scroll", () => {
+  pinnedToBottom = nearBottom();
+  updateJumpButton();
 });
+on(jumpBtn, "click", jumpToLatest);
+
+// In-app confirm dialog wiring.
+on(confirmOk, "click", () => closeConfirm(true));
+on(confirmCancel, "click", () => closeConfirm(false));
+on(confirmModal, "click", (e) => { if (e.target === confirmModal) closeConfirm(false); });
+
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (confirmModal && !confirmModal.hidden) closeConfirm(false);
+  else if (inspector && !inspector.hidden) closeInspector();
+});
+
+// --- theme picker ----------------------------------------------------------
+// The CSS in index.html defines one [data-theme] block per id below; switching
+// is just swapping the attribute on <html>. The saved choice is applied before
+// paint by the inline <head> script, so this only needs to build the menu and
+// handle clicks. Each menu row carries its own data-theme, so its swatch dots
+// (which use var(--bg)/var(--panel)/…) preview that theme's real colors.
+const THEMES = [
+  ["midnight", "Midnight"],
+  ["ocean", "Ocean"],
+  ["dusk", "Dusk"],
+  ["sepia", "Sepia"],
+  ["dawn", "Dawn"],
+  ["daylight", "Daylight"],
+];
+const THEME_KEY = "localai.theme";
+
+function currentTheme() {
+  return document.documentElement.getAttribute("data-theme") || "midnight";
+}
+
+function applyTheme(id) {
+  document.documentElement.setAttribute("data-theme", id);
+  try { localStorage.setItem(THEME_KEY, id); } catch (_) {}
+  // Reflect the active row in the menu.
+  if (themeMenu) {
+    themeMenu.querySelectorAll(".theme-item").forEach((b) => {
+      b.classList.toggle("active", b.dataset.theme === id);
+    });
+  }
+}
+
+function buildThemeMenu() {
+  if (!themeMenu) return;
+  themeMenu.innerHTML = "";
+  const active = currentTheme();
+  for (const [id, label] of THEMES) {
+    const item = el("button", "theme-item");
+    item.dataset.theme = id; // drives both selection and the swatch preview
+    if (id === active) item.classList.add("active");
+
+    const swatch = el("span", "theme-swatch");
+    for (const v of ["--bg", "--panel", "--user", "--accent"]) {
+      const dot = el("i");
+      dot.style.background = `var(${v})`;
+      swatch.appendChild(dot);
+    }
+    item.appendChild(swatch);
+    item.appendChild(el("span", "theme-name", label));
+    item.appendChild(el("span", "theme-check", "✓"));
+
+    item.addEventListener("click", () => {
+      applyTheme(id);
+      closeThemeMenu();
+    });
+    themeMenu.appendChild(item);
+  }
+}
+
+function openThemeMenu() {
+  if (!themeMenu) return;
+  themeMenu.hidden = false;
+  if (themeBtn) themeBtn.setAttribute("aria-expanded", "true");
+}
+function closeThemeMenu() {
+  if (!themeMenu) return;
+  themeMenu.hidden = true;
+  if (themeBtn) themeBtn.setAttribute("aria-expanded", "false");
+}
+function toggleThemeMenu() {
+  if (themeMenu && themeMenu.hidden) openThemeMenu();
+  else closeThemeMenu();
+}
+
+function setupThemes() {
+  buildThemeMenu();
+  on(themeBtn, "click", (e) => { e.stopPropagation(); toggleThemeMenu(); });
+  // Close on outside click or Escape.
+  document.addEventListener("click", (e) => {
+    if (themeMenu && !themeMenu.hidden && !e.target.closest(".theme-wrap")) {
+      closeThemeMenu();
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && themeMenu && !themeMenu.hidden) closeThemeMenu();
+  });
+}
 
 // --- init ------------------------------------------------------------------
 async function init() {
+  setupThemes();
   checkHealth(); // self-reschedules (fast while down, slow while healthy)
   if (currentSessionId) {
     await loadChat(currentSessionId); // resume where we left off
