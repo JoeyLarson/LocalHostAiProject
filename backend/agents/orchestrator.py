@@ -53,23 +53,36 @@ _MULTI_PART_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Generative / compose asks ("draft an email", "plan a trip", "write a poem").
+# These are single-intent but benefit from the visible plan -> fan-out -> write
+# pipeline (and aren't quick factual lookups), so they skip the fast path.
+_COMPOSE_RE = re.compile(
+    r"\b(draft|write|compose|create|generate|plan|design|build|brainstorm|"
+    r"summari[sz]e|rewrite|translate|make me|give me)\b",
+    re.IGNORECASE,
+)
+
 
 def is_simple_query(query: str, *, max_words: int = 24) -> bool:
     """Heuristic: can this be answered in ONE model call, skipping plan/fan-out/write?
 
-    Conservative by design — a false negative just costs latency (the full
-    pipeline still answers correctly), while a false positive risks a worse answer
-    to a genuinely multi-part request. So anything long, multi-line, multi-question,
-    or carrying a multi-part marker falls through to the full pipeline.
+    Scoped to short, direct *questions* — the fast path is for quick factual
+    lookups ("What is the capital of France?"), not generative work. So the query
+    must end with "?", be a single short line with one question, and carry no
+    multi-part or compose marker; everything else takes the full pipeline, which
+    keeps the multi-agent decomposition visible. Conservative by design: a false
+    negative only costs latency, a false positive risks a worse answer.
     """
     q = query.strip()
     if not q or "\n" in q:
+        return False
+    if not q.endswith("?"):  # fast path is for direct questions only
         return False
     if len(q.split()) > max_words:
         return False
     if q.count("?") > 1:  # multiple questions → likely multi-intent
         return False
-    if _MULTI_PART_RE.search(q):
+    if _MULTI_PART_RE.search(q) or _COMPOSE_RE.search(q):
         return False
     return True
 

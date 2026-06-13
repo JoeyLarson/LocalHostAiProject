@@ -76,8 +76,27 @@
     return { html, next: i };
   }
 
+  // Some models wrap their ENTIRE answer in a ```markdown / ```md / ```text
+  // fence. Rendered literally that turns the whole answer into one code block
+  // (monospace, visible ** markers, a stray copy button). When the entire source
+  // is one such prose-tagged fence — or a bare ``` fence whose body clearly looks
+  // like Markdown — unwrap it and render the contents. Real code fences
+  // (```python, ```js, a bare fence wrapping code) are left untouched.
+  const LOOKS_MD = /(^|\n)\s*(#{1,6}\s|[-*+]\s|\d+\.\s|>\s)|\*\*|\[[^\]]+\]\(/;
+  function unwrapWholeAnswerFence(src) {
+    // Prose-language fence at the very start — high confidence it's a wrapper.
+    // Closing fence is optional so this also works mid-stream.
+    const open = src.match(/^\s*```(?:markdown|md|text|txt)[ \t]*\n/i);
+    if (open) return src.slice(open[0].length).replace(/\n?```\s*$/, "");
+    // Bare ``` wrapping the whole answer, only if the body reads as Markdown.
+    const bare = src.match(/^\s*```[ \t]*\n([\s\S]*?)\n?```\s*$/);
+    if (bare && LOOKS_MD.test(bare[1])) return bare[1];
+    return src;
+  }
+
   function renderMarkdown(src) {
     if (!src) return "";
+    src = unwrapWholeAnswerFence(src);
     const lines = src.replace(/\r\n/g, "\n").split("\n");
     let html = "";
     let i = 0;
