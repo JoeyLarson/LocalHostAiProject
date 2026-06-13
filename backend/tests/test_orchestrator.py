@@ -16,7 +16,7 @@ import asyncio
 
 import pytest
 
-from agents import answerer, llm_client, orchestrator, planner, writer
+from agents import llm_client, orchestrator, planner, writer
 
 # ---------------------------------------------------------------------------
 # Unit tests — orchestration wiring (no local model required)
@@ -41,8 +41,7 @@ async def test_run_wires_plan_generate_write(monkeypatch):
     monkeypatch.setattr(llm_client, "generate", fake_generate)
     monkeypatch.setattr(writer, "write", fake_write)
 
-    # Force the full pipeline — this test verifies plan -> fan-out -> write wiring.
-    result = await orchestrator.run("my query", allow_fast_path=False)
+    result = await orchestrator.run("my query")
 
     assert result.plan == [
         {"task": "task A", "agent": "local"},
@@ -78,7 +77,7 @@ async def test_subtasks_run_in_parallel_and_keep_order(monkeypatch):
     monkeypatch.setattr(llm_client, "generate", fake_generate)
     monkeypatch.setattr(writer, "write", fake_write)
 
-    result = await orchestrator.run("q", allow_fast_path=False)
+    result = await orchestrator.run("q")
 
     # All three ran concurrently (fan-out), not one at a time.
     assert concurrency["max"] == 3
@@ -107,9 +106,7 @@ async def test_run_forwards_history_to_planner_and_writer(monkeypatch):
     monkeypatch.setattr(llm_client, "generate", fake_generate)
     monkeypatch.setattr(writer, "write", fake_write)
 
-    await orchestrator.run(
-        "How many moons does it have?", history=prior, allow_fast_path=False
-    )
+    await orchestrator.run("How many moons does it have?", history=prior)
 
     assert seen["plan_history"] == prior
     assert seen["write_history"] == prior
@@ -130,7 +127,7 @@ async def test_run_stream_emits_pipeline_events(monkeypatch):
     monkeypatch.setattr(llm_client, "generate", fake_generate)
     monkeypatch.setattr(writer, "write_stream", fake_write_stream)
 
-    events = [ev async for ev in orchestrator.run_stream("q", allow_fast_path=False)]
+    events = [ev async for ev in orchestrator.run_stream("q")]
     types = [e["type"] for e in events]
 
     assert types[0] == "plan"
@@ -165,90 +162,6 @@ async def test_run_rejects_empty_query():
         await orchestrator.run("   ")
 
 
-# ---------------------------------------------------------------------------
-# Simple-query fast path
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "query",
-    [
-        "What is the capital of France?",
-        "Who wrote Hamlet?",
-        "Where is Mount Everest?",
-    ],
-)
-def test_is_simple_query_true_for_short_questions(query):
-    assert orchestrator.is_simple_query(query) is True
-
-
-@pytest.mark.parametrize(
-    "query",
-    [
-        "Define entropy",  # not a question (no '?')
-        "Compare Python and Rust for web servers?",
-        "List the planets and describe each?",
-        "Explain step by step how a CPU works?",
-        "What is X?\nAlso, what is Y?",  # multi-line / multi-question
-        "word " * 30 + "?",  # too long
-        # Real regressions from the UI: generative asks must show the full pipeline.
-        "Draft a friendly launch announcement email for a new local-first AI app.",
-        "Plan a 3-day trip to Tokyo with food, sights, and a rough daily budget.",
-        "Can you write a short poem about the sea?",  # compose verb despite '?'
-    ],
-)
-def test_is_simple_query_false_for_non_factual_or_multi_part(query):
-    assert orchestrator.is_simple_query(query) is False
-
-
-async def test_run_fast_path_skips_planner_and_writer(monkeypatch):
-    called = {"plan": False, "write": False}
-
-    async def fake_plan(*a, **k):
-        called["plan"] = True
-        return [{"task": "should not run", "agent": "local"}]
-
-    async def fake_write(*a, **k):
-        called["write"] = True
-        return "should not run"
-
-    async def fake_answer(query, *, history=None, max_tokens=1024):
-        return f"direct: {query}"
-
-    monkeypatch.setattr(planner, "plan", fake_plan)
-    monkeypatch.setattr(writer, "write", fake_write)
-    monkeypatch.setattr(answerer, "answer", fake_answer)
-
-    result = await orchestrator.run("Who wrote Hamlet?")
-
-    assert called == {"plan": False, "write": False}  # one-call path, no plan/write
-    assert result.plan == [{"task": orchestrator._DIRECT_TASK, "agent": "local"}]
-    assert result.subtask_io == [
-        {"task": orchestrator._DIRECT_TASK, "result": "direct: Who wrote Hamlet?"}
-    ]
-    assert result.answer == "direct: Who wrote Hamlet?"
-
-
-async def test_run_stream_fast_path_emits_single_step(monkeypatch):
-    async def fake_answer_stream(query, *, history=None, max_tokens=1024):
-        for tok in ["Shake", "speare"]:
-            yield tok
-
-    monkeypatch.setattr(answerer, "answer_stream", fake_answer_stream)
-
-    events = [ev async for ev in orchestrator.run_stream("Who wrote Hamlet?")]
-    types = [e["type"] for e in events]
-
-    assert types == ["plan", "subtask_start", "answer_delta", "answer_delta", "subtask_done", "done"]
-    plan_ev = events[0]
-    assert plan_ev["plan"] == [{"task": orchestrator._DIRECT_TASK, "agent": "local"}]
-    assert plan_ev.get("direct") is True
-    assert "".join(e["text"] for e in events if e["type"] == "answer_delta") == "Shakespeare"
-    # The completed step carries the full answer for the inspector/persistence.
-    done_step = next(e for e in events if e["type"] == "subtask_done")
-    assert done_step["result"] == "Shakespeare"
-
-
 def test_result_as_dict_maps_to_agent_run_columns():
     r = orchestrator.OrchestratorResult(
         plan=[{"task": "t", "agent": "local"}],
@@ -275,22 +188,9 @@ async def test_run_end_to_end(llm):
         plan_max_tokens=256,
         subtask_max_tokens=128,
         write_max_tokens=256,
-        allow_fast_path=False,  # exercise the full plan -> fan-out -> write path
     )
     assert len(result.plan) >= 1
     assert len(result.subtask_io) == len(result.plan)
     assert result.answer.strip() != ""
-    assert "Paris" in result.answer
-    assert result.duration_ms > 0
-
-
-async def test_run_fast_path_end_to_end(llm):
-    """The simple-query fast path answers in one call and still returns a
-    well-formed result (single direct step) with the right answer."""
-    result = await orchestrator.run(
-        "What is the capital of France?", write_max_tokens=256
-    )
-    assert result.plan == [{"task": orchestrator._DIRECT_TASK, "agent": "local"}]
-    assert len(result.subtask_io) == 1
     assert "Paris" in result.answer
     assert result.duration_ms > 0
