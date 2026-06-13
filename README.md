@@ -19,8 +19,6 @@ per-query cost — nothing leaves the machine.**
   each subtask, and writes the final answer (plan → generate → write).
 - **Live pipeline view** — the plan, each subtask's running/done state, and the
   answer all stream into the UI token-by-token over NDJSON.
-- **Simple-query fast path** — single-intent questions skip planning/fan-out and
-  are answered in **one** model call, cutting the warm latency.
 - **Conversational memory** — prior turns are fed back to the agents, so
   follow-ups like *"how many moons does it have?"* resolve against earlier turns.
 - **Auto-generated chat titles** — an instant placeholder appears immediately and
@@ -53,8 +51,8 @@ per-query cost — nothing leaves the machine.**
 **All build-order layers (1–9) are in place** and the app round-trips a query
 end-to-end (browser → backend → local model → Postgres): the database layer
 (`db` + `pgadmin`), the local-LLM client, the Planner/Writer agents, the
-orchestrator (with a single-call fast path for simple queries), the **FastAPI
-backend**, and the **browser frontend** (streaming chat UI, run inspector,
+orchestrator, the **FastAPI backend**, and the **browser frontend** (streaming
+chat UI, run inspector,
 theming, a past-chat switcher, and model-written titles). The local llama.cpp
 server runs on the host — see the build order in
 [ARCHITECTURE.md](ARCHITECTURE.md#8-build-order-agentic-coding).
