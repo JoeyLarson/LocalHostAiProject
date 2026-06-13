@@ -24,13 +24,15 @@ import os
 from contextlib import asynccontextmanager
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 
 from agents import llm_client
 from agents import orchestrator
+from agents import titler
 from agents.orchestrator import OrchestratorError
 from db import models
 
@@ -89,16 +91,34 @@ class ChatResponse(BaseModel):
 
 
 def _derive_title(message: str, limit: int = 60) -> str:
-    """Make a short chat title from the first user message (whitespace-collapsed)."""
+    """Make a short chat title from the first user message (whitespace-collapsed).
+
+    This is the instant placeholder shown the moment a chat starts; an LLM-written
+    title replaces it in the background (see _upgrade_title)."""
     text = " ".join(message.split())
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+async def _upgrade_title(session_id: str, query: str, answer: str, placeholder: str) -> None:
+    """Replace the derived placeholder with a concise LLM-written title.
+
+    Best-effort and runs in the background AFTER the response, so it never adds to
+    the user's perceived latency. The update is guarded to the known placeholder,
+    so it won't clobber a title changed in the meantime; any failure is swallowed
+    (the placeholder already stands)."""
+    try:
+        better = await titler.title(query, answer)
+        if better and better != placeholder:
+            await models.update_session_title(session_id, better, only_if=placeholder)
+    except Exception:
+        pass
 
 
 # --------------------------------------------------------------------------- #
 # Routes
 # --------------------------------------------------------------------------- #
 @app.post("/chat", response_model=ChatResponse)
-async def chat(req: ChatRequest) -> ChatResponse:
+async def chat(req: ChatRequest, background_tasks: BackgroundTasks) -> ChatResponse:
     message = req.message.strip()
     if not message:
         raise HTTPException(status_code=422, detail="message must not be empty")
@@ -109,8 +129,11 @@ async def chat(req: ChatRequest) -> ChatResponse:
     # conversational memory so follow-ups like "how many moons does it have?"
     # resolve against earlier turns instead of starting cold.
     history = await models.get_history(session_id)
-    # Auto-title the chat from its first message (no-op on later turns).
-    await models.set_session_title_if_empty(session_id, _derive_title(message))
+    is_first_turn = not history
+    # Instant placeholder title from the first message (no-op on later turns); an
+    # LLM-written title replaces it in the background below.
+    placeholder = _derive_title(message)
+    await models.set_session_title_if_empty(session_id, placeholder)
     await models.add_message(session_id, "user", message)
 
     # Run the agent pipeline. On failure: surface cleanly, persist NO agent_run.
@@ -129,6 +152,12 @@ async def chat(req: ChatRequest) -> ChatResponse:
         duration_ms=result.duration_ms,
     )
     await models.add_message(session_id, "assistant", result.answer)
+
+    # Upgrade the placeholder to an LLM-written title once, after responding.
+    if is_first_turn:
+        background_tasks.add_task(
+            _upgrade_title, session_id, message, result.answer, placeholder
+        )
 
     return ChatResponse(plan=result.plan, answer=result.answer, session_id=session_id)
 
@@ -149,8 +178,14 @@ async def chat_stream(req: ChatRequest):
 
     session_id = await models.get_or_create_session(req.session_id)
     history = await models.get_history(session_id)
-    await models.set_session_title_if_empty(session_id, _derive_title(message))
+    is_first_turn = not history
+    placeholder = _derive_title(message)
+    await models.set_session_title_if_empty(session_id, placeholder)
     await models.add_message(session_id, "user", message)
+
+    # Filled in by event_gen once the run finishes; read by the background title
+    # upgrade, which runs after the stream is fully sent.
+    final = {"answer": "", "ok": False}
 
     async def event_gen():
         yield _ndjson({"type": "session", "session_id": session_id})
@@ -183,9 +218,20 @@ async def chat_stream(req: ChatRequest):
             answer=answer, duration_ms=duration_ms,
         )
         await models.add_message(session_id, "assistant", answer)
+        final["answer"] = answer
+        final["ok"] = True
         yield _ndjson({"type": "done", "session_id": session_id, "duration_ms": duration_ms})
 
-    return StreamingResponse(event_gen(), media_type="application/x-ndjson")
+    async def _maybe_upgrade_title() -> None:
+        # Runs after the stream is fully delivered; only on a successful first turn.
+        if is_first_turn and final["ok"]:
+            await _upgrade_title(session_id, message, final["answer"], placeholder)
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="application/x-ndjson",
+        background=BackgroundTask(_maybe_upgrade_title),
+    )
 
 
 @app.get("/sessions")

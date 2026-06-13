@@ -72,6 +72,68 @@
       --err-bg: #fde8e8;  --err-text: #b91c1c;
     }
 
+    /* ----------------------------------------------------------------------
+       Color-blind safe themes (grouped under a divider in the picker). All
+       three keep the dark midnight surface and remap only the *semantic*
+       colors (success/error/warn/primary) onto hues from the Okabe-Ito
+       palette, so green/red status stays distinguishable for the common
+       color-vision deficiencies.
+       - deuteranopia / protanopia (red-green): success→blue-green, error→
+         vermillion, primary→blue — the red-green confusion pair is avoided.
+       - tritanopia (blue-yellow): the red-green channel is intact, so it
+         leans on green/red/orange and avoids the blue-yellow confusion pair.
+       ---------------------------------------------------------------------- */
+    [data-theme="deuteranopia"] {
+      --bg: #0f1117;  --panel: #171a23;  --panel-2: #1f2430;  --border: #2a2f3a;
+      --text: #e6e8ee;  --muted: #9aa3b2;
+      --user: #0072b2;  --user-hover: #005a8d;  --on-user: #ffffff;
+      --accent: #009e73;  --danger: #d55e00;  --warn: #e69f00;  --link: #56b4e9;
+      --code-bg: #0b0e14;  --code-text: #e6e8ee;
+      --err-bg: #2a1c10;  --err-text: #f0b27a;
+    }
+    [data-theme="protanopia"] {
+      --bg: #0f1117;  --panel: #171a23;  --panel-2: #1f2430;  --border: #2a2f3a;
+      --text: #e6e8ee;  --muted: #9aa3b2;
+      --user: #1f78d1;  --user-hover: #1862ad;  --on-user: #ffffff;
+      --accent: #00b386;  --danger: #ee7733;  --warn: #f0c000;  --link: #6ec6ff;
+      --code-bg: #0b0e14;  --code-text: #e6e8ee;
+      --err-bg: #2a1d10;  --err-text: #f5c07a;
+    }
+    [data-theme="tritanopia"] {
+      --bg: #0f1117;  --panel: #171a23;  --panel-2: #1f2430;  --border: #2a2f3a;
+      --text: #e6e8ee;  --muted: #9aa3b2;
+      --user: #1c7ed6;  --user-hover: #1668b3;  --on-user: #ffffff;
+      --accent: #18a558;  --danger: #e8453c;  --warn: #ff7f0e;  --link: #4dabf7;
+      --code-bg: #0b0e14;  --code-text: #e6e8ee;
+      --err-bg: #2a1414;  --err-text: #f3a3a3;
+    }
+    /* Light-background twins of the three CVD themes. Same color strategy, but
+       the semantic hues are darkened so they keep WCAG contrast on white. */
+    [data-theme="deuteranopia-light"] {
+      --bg: #f5f7fa;  --panel: #ffffff;  --panel-2: #eef1f6;  --border: #d8dee8;
+      --text: #1a1f2b;  --muted: #5e6675;
+      --user: #0066a3;  --user-hover: #004f80;  --on-user: #ffffff;
+      --accent: #007a5a;  --danger: #c25400;  --warn: #b06f00;  --link: #0066a3;
+      --code-bg: #1e2330;  --code-text: #e6e8ee;
+      --err-bg: #fdeede;  --err-text: #9a4500;
+    }
+    [data-theme="protanopia-light"] {
+      --bg: #f5f7fa;  --panel: #ffffff;  --panel-2: #eef1f6;  --border: #d8dee8;
+      --text: #1a1f2b;  --muted: #5e6675;
+      --user: #1565c0;  --user-hover: #0d4f9c;  --on-user: #ffffff;
+      --accent: #00805f;  --danger: #cc5a1e;  --warn: #a86b00;  --link: #1565c0;
+      --code-bg: #1e2330;  --code-text: #e6e8ee;
+      --err-bg: #fdeede;  --err-text: #a04e1a;
+    }
+    [data-theme="tritanopia-light"] {
+      --bg: #f5f7fa;  --panel: #ffffff;  --panel-2: #eef1f6;  --border: #d8dee8;
+      --text: #1a1f2b;  --muted: #5e6675;
+      --user: #1565c0;  --user-hover: #0d4f9c;  --on-user: #ffffff;
+      --accent: #1b7a3f;  --danger: #c62828;  --warn: #c45500;  --link: #1565c0;
+      --code-bg: #1e2330;  --code-text: #e6e8ee;
+      --err-bg: #fdeaea;  --err-text: #b01818;
+    }
+
     /* Smoothly cross-fade colors when the theme changes (disabled under
        prefers-reduced-motion, below). Element-specific rules with their own
        transitions override these where they appear later in the sheet. */
@@ -560,15 +622,25 @@
       box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4); z-index: 40;
       display: flex; flex-direction: column; gap: 2px;
       animation: msgIn 0.15s ease both;
+      /* Capture the *current* theme's colors here, where no row's data-theme
+         is in scope. Each row sets data-theme (to drive its swatch preview),
+         which also rewrites --text/--panel-2 on that row — so a light-theme row
+         would otherwise paint dark text on the dark menu. These inherit the
+         computed value down and survive the per-row override, keeping every
+         label readable on the active menu background. */
+      --menu-text: var(--text);
+      --menu-muted: var(--muted);
+      --menu-hover: var(--panel-2);
+      --menu-border: var(--border);
     }
     #theme-menu[hidden] { display: none; }
     .theme-item {
       display: flex; align-items: center; gap: 10px;
-      background: none; border: 1px solid transparent; color: var(--text);
+      background: none; border: 1px solid transparent; color: var(--menu-text);
       border-radius: 8px; padding: 7px 9px; font: inherit; font-size: 13px;
       cursor: pointer; text-align: left; width: 100%;
     }
-    .theme-item:hover { background: var(--panel-2); }
+    .theme-item:hover { background: var(--menu-hover); }
     .theme-item.active { border-color: var(--user); }
     .theme-swatch {
       display: inline-flex; flex: none; border-radius: 5px;
@@ -576,8 +648,15 @@
     }
     .theme-swatch i { width: 13px; height: 18px; display: block; }
     .theme-name { flex: 1; }
-    .theme-check { color: var(--user); opacity: 0; font-size: 13px; }
+    .theme-check { color: var(--menu-text); opacity: 0; font-size: 13px; }
     .theme-item.active .theme-check { opacity: 1; }
+    /* group label dividing the color-blind safe themes from the rest */
+    .theme-group {
+      padding: 9px 9px 4px; margin-top: 4px;
+      border-top: 1px solid var(--menu-border);
+      font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.05em;
+      color: var(--menu-muted);
+    }
 
     /* ---- depth: lift the floating surfaces off the background ---- */
     body.sidebar-open #sidebar { box-shadow: 4px 0 24px rgba(0, 0, 0, 0.35); }

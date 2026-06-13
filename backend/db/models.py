@@ -182,6 +182,25 @@ async def set_session_title_if_empty(session_id: str, title: str) -> None:
     )
 
 
+async def update_session_title(session_id: str, new_title: str, *, only_if: str) -> bool:
+    """Replace a session's title, but only if it still equals `only_if`.
+
+    Used to upgrade the cheap message-derived placeholder to an LLM-generated
+    title in the background, without clobbering a title that changed in the
+    meantime. Returns True if a row was updated."""
+    pool = get_pool()
+    result = await pool.execute(
+        "UPDATE sessions SET title = $2 WHERE id = $1::uuid AND title = $3",
+        session_id,
+        new_title,
+        only_if,
+    )
+    try:
+        return int(result.split()[-1]) > 0
+    except (ValueError, IndexError):
+        return False
+
+
 # --------------------------------------------------------------------------- #
 # conversations
 # --------------------------------------------------------------------------- #
