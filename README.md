@@ -13,6 +13,27 @@ the backend talks to it over an OpenAI-compatible API and never hardcodes the
 model (see [Swapping the model](#swapping-the-model)). **No cloud, no API keys, no
 per-query cost — nothing leaves the machine.**
 
+## Features
+
+- **One local model, three roles** — a single GGUF model plans the query, runs
+  each subtask, and writes the final answer (plan → generate → write).
+- **Live pipeline view** — the plan, each subtask's running/done state, and the
+  answer all stream into the UI token-by-token over NDJSON.
+- **Simple-query fast path** — single-intent questions skip planning/fan-out and
+  are answered in **one** model call, cutting the warm latency.
+- **Conversational memory** — prior turns are fed back to the agents, so
+  follow-ups like *"how many moons does it have?"* resolve against earlier turns.
+- **Auto-generated chat titles** — an instant placeholder appears immediately and
+  is upgraded to a concise, model-written title in the background.
+- **Run inspector** — open any answer to see its plan, per-subtask input/output,
+  and timing.
+- **Six themes + three color-blind-safe palettes** (deuteranopia, protanopia,
+  tritanopia — dark *and* light), with the choice persisted across sessions.
+- **Markdown answers** with syntax-friendly code blocks and per-block copy.
+- **Polished, accessible UX** — keyboard focus rings, ARIA live regions,
+  `prefers-reduced-motion` support, a responsive/mobile layout, loading
+  skeletons, and retry-on-failure.
+
 ## Requirements
 
 > **Windows only.** This project supports **Windows 10/11** and is not supported on
@@ -32,9 +53,10 @@ per-query cost — nothing leaves the machine.**
 **All build-order layers (1–9) are in place** and the app round-trips a query
 end-to-end (browser → backend → local model → Postgres): the database layer
 (`db` + `pgadmin`), the local-LLM client, the Planner/Writer agents, the
-orchestrator, the **FastAPI backend**, and the **browser frontend** (chat UI with
-a past-chat switcher and auto-generated titles). The local llama.cpp server runs
-on the host — see the build order in
+orchestrator (with a single-call fast path for simple queries), the **FastAPI
+backend**, and the **browser frontend** (streaming chat UI, run inspector,
+theming, a past-chat switcher, and model-written titles). The local llama.cpp
+server runs on the host — see the build order in
 [ARCHITECTURE.md](ARCHITECTURE.md#8-build-order-agentic-coding).
 
 ## Quickstart

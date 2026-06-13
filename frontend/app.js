@@ -413,7 +413,7 @@ function startAssistantTurn(message) {
   return {
     setPlan(plan) {
       run.plan = plan;
-      stage.innerHTML = `<span class="spinner"></span> Generating · ${plural(plan.length)} in parallel`;
+      stage.innerHTML = `<span class="spinner"></span> Generating · ${plural(plan.length)}`;
       list.innerHTML = "";
       plan.forEach((sub, i) => {
         const li = el("li", "subtask pending");
@@ -794,7 +794,14 @@ async function runTurn(message) {
     }
 
     turn.finish();
-    if (document.body.classList.contains("sidebar-open")) loadSessions();
+    if (document.body.classList.contains("sidebar-open")) {
+      loadSessions();
+      // The LLM-written title is upgraded server-side just after the response,
+      // so re-fetch shortly after to pick it up while the drawer is still open.
+      setTimeout(() => {
+        if (document.body.classList.contains("sidebar-open")) loadSessions();
+      }, 2500);
+    }
   } catch (e) {
     if (e.name === "AbortError") {
       turn.finish(true); // user hit Stop — keep the partial answer, mark it stopped
@@ -892,6 +899,17 @@ const THEMES = [
   ["dawn", "Dawn"],
   ["daylight", "Daylight"],
 ];
+// Color-blind safe themes — shown under their own divider in the picker. The
+// CSS [data-theme] blocks remap the semantic colors onto Okabe-Ito hues for
+// the most common color-vision deficiencies.
+const CVD_THEMES = [
+  ["deuteranopia", "Deuteranopia"],
+  ["deuteranopia-light", "Deuteranopia (light)"],
+  ["protanopia", "Protanopia"],
+  ["protanopia-light", "Protanopia (light)"],
+  ["tritanopia", "Tritanopia"],
+  ["tritanopia-light", "Tritanopia (light)"],
+];
 const THEME_KEY = "localai.theme";
 
 function currentTheme() {
@@ -909,30 +927,40 @@ function applyTheme(id) {
   }
 }
 
+function buildThemeItem(id, label, active) {
+  const item = el("button", "theme-item");
+  item.dataset.theme = id; // drives both selection and the swatch preview
+  if (id === active) item.classList.add("active");
+
+  // Setting data-theme on the button makes var(--bg)/… inside resolve to
+  // *that* theme's values, so the swatch previews the real palette.
+  const swatch = el("span", "theme-swatch");
+  for (const v of ["--bg", "--panel", "--user", "--accent"]) {
+    const dot = el("i");
+    dot.style.background = `var(${v})`;
+    swatch.appendChild(dot);
+  }
+  item.appendChild(swatch);
+  item.appendChild(el("span", "theme-name", label));
+  item.appendChild(el("span", "theme-check", "✓"));
+
+  item.addEventListener("click", () => {
+    applyTheme(id);
+    closeThemeMenu();
+  });
+  return item;
+}
+
 function buildThemeMenu() {
   if (!themeMenu) return;
   themeMenu.innerHTML = "";
   const active = currentTheme();
   for (const [id, label] of THEMES) {
-    const item = el("button", "theme-item");
-    item.dataset.theme = id; // drives both selection and the swatch preview
-    if (id === active) item.classList.add("active");
-
-    const swatch = el("span", "theme-swatch");
-    for (const v of ["--bg", "--panel", "--user", "--accent"]) {
-      const dot = el("i");
-      dot.style.background = `var(${v})`;
-      swatch.appendChild(dot);
-    }
-    item.appendChild(swatch);
-    item.appendChild(el("span", "theme-name", label));
-    item.appendChild(el("span", "theme-check", "✓"));
-
-    item.addEventListener("click", () => {
-      applyTheme(id);
-      closeThemeMenu();
-    });
-    themeMenu.appendChild(item);
+    themeMenu.appendChild(buildThemeItem(id, label, active));
+  }
+  themeMenu.appendChild(el("div", "theme-group", "Color-blind safe"));
+  for (const [id, label] of CVD_THEMES) {
+    themeMenu.appendChild(buildThemeItem(id, label, active));
   }
 }
 

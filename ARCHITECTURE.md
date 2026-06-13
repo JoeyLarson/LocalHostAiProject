@@ -121,7 +121,14 @@ nothing leaves the machine.**
   instruct model that fits the 16 GB VRAM and reasons well enough to plan and
   synthesize, not just generate. Swap via the `llama-server -m` flag.
 - **Responsibility:** serve all three roles (Planner, Generator, Writer). Subtask
-  generation runs in parallel via `asyncio.gather`.
+  requests are dispatched **concurrently** via `asyncio.gather`, but with the
+  default single-slot `llama-server` they **decode serially on the GPU** — there is
+  one model instance and one compute stream, so `gather` overlaps the request *I/O*,
+  not the token generation. Fan-out wall-clock is therefore roughly the **sum** of
+  the subtasks, not the slowest. True parallel decode needs llama.cpp **continuous
+  batching** — multiple slots via `llama-server --parallel N` — which trades VRAM
+  and per-stream throughput per slot. We keep one slot and accept the serial
+  fan-out; the win from decompose → fan-out is answer *quality*, not latency.
 
 ### 2.6 PostgreSQL
 - **Tech:** `postgres:16`, accessed via `asyncpg` connection pool.
@@ -142,16 +149,21 @@ nothing leaves the machine.**
    `sessions` row exists (insert-if-missing) before any child rows are written
 3. Orchestrator.run(query):
      a. Planner (local LLM) reads CLAUDE.md → returns subtasks JSON
-     b. asyncio.gather → local LLM generates each subtask result in parallel
+     b. asyncio.gather → subtask requests dispatched concurrently, but the single
+        llama.cpp slot decodes them serially on the GPU (§2.5)
      c. Writer (local LLM) reads CLAUDE.md → synthesizes final answer
 4. DB layer persists: user turn, agent_run (plan+answer), assistant turn
 5. FastAPI returns {plan, answer, session_id}
 6. Browser renders plan + answer, stores session_id
 ```
 
-**Latency note:** every step runs on the local GPU. 3a and 3c are sequential;
-3b runs subtasks in parallel. Total latency scales with how many tokens the local
-model generates across the three stages.
+**Latency note:** every step runs on the local GPU, which serves one request at a
+time. 3a, 3b, and 3c are effectively **sequential on the GPU**: 3b dispatches the
+subtasks concurrently, but the single-slot server decodes them one after another
+(§2.5). So total latency ≈ the **sum** of tokens generated across plan + every
+subtask + write — adding subtasks adds wall-clock, it does not hide behind
+parallelism. Multi-slot continuous batching (§2.5) is the lever if the fan-out
+needs to actually overlap.
 
 ---
 

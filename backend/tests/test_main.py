@@ -35,6 +35,16 @@ async def _empty_history(session_id):
     return []
 
 
+@pytest.fixture(autouse=True)
+def _stub_titler(monkeypatch):
+    """Neutralize the background LLM title upgrade by default, so /chat tests stay
+    hermetic (no local model, no DB). Tests that exercise titling override this."""
+    async def _no_title(query, answer="", **kw):
+        return ""
+
+    monkeypatch.setattr(main.titler, "title", _no_title)
+
+
 # --------------------------------------------------------------------------- #
 # POST /chat
 # --------------------------------------------------------------------------- #
@@ -150,6 +160,69 @@ async def test_chat_auto_titles_from_first_message(monkeypatch):
         await ac.post("/chat", json={"message": "  Tell   me about\nllamas  "})
 
     assert titles == [("sess-t", "Tell me about llamas")]
+
+
+async def test_chat_upgrades_title_in_background_on_first_turn(monkeypatch):
+    upgrades: list[tuple] = []
+
+    async def fake_get_or_create_session(session_id=None, title=None):
+        return "sess-u"
+
+    async def fake_run(query, **kw):
+        return OrchestratorResult(plan=[], subtask_io=[], answer="Jupiter is the largest.", duration_ms=1)
+
+    async def fake_title(query, answer="", **kw):
+        return "Largest Planet"
+
+    async def fake_update_title(session_id, new_title, *, only_if):
+        upgrades.append((session_id, new_title, only_if))
+        return True
+
+    monkeypatch.setattr(main.models, "get_or_create_session", fake_get_or_create_session)
+    monkeypatch.setattr(main.models, "set_session_title_if_empty", _noop_title)
+    monkeypatch.setattr(main.models, "get_history", _empty_history)
+    monkeypatch.setattr(main.models, "add_message", lambda *a, **k: _async_one())
+    monkeypatch.setattr(main.models, "create_agent_run", lambda *a, **k: _async_one())
+    monkeypatch.setattr(main.orchestrator, "run", fake_run)
+    monkeypatch.setattr(main.titler, "title", fake_title)
+    monkeypatch.setattr(main.models, "update_session_title", fake_update_title)
+
+    async with _client() as ac:
+        await ac.post("/chat", json={"message": "What is the largest planet?"})
+
+    # The background task replaced the derived placeholder, guarded to it.
+    assert upgrades == [("sess-u", "Largest Planet", "What is the largest planet?")]
+
+
+async def test_chat_does_not_upgrade_title_on_later_turns(monkeypatch):
+    upgrades: list[tuple] = []
+
+    async def fake_get_history(session_id):
+        return [{"role": "user", "content": "earlier"}, {"role": "assistant", "content": "ok"}]
+
+    async def fake_run(query, **kw):
+        return OrchestratorResult(plan=[], subtask_io=[], answer="a", duration_ms=1)
+
+    async def fake_title(query, answer="", **kw):
+        return "Should Not Run"
+
+    async def fake_update_title(session_id, new_title, *, only_if):
+        upgrades.append((session_id, new_title, only_if))
+        return True
+
+    monkeypatch.setattr(main.models, "get_or_create_session", lambda *a, **k: _async_val("sess-l"))
+    monkeypatch.setattr(main.models, "set_session_title_if_empty", _noop_title)
+    monkeypatch.setattr(main.models, "get_history", fake_get_history)
+    monkeypatch.setattr(main.models, "add_message", lambda *a, **k: _async_one())
+    monkeypatch.setattr(main.models, "create_agent_run", lambda *a, **k: _async_one())
+    monkeypatch.setattr(main.orchestrator, "run", fake_run)
+    monkeypatch.setattr(main.titler, "title", fake_title)
+    monkeypatch.setattr(main.models, "update_session_title", fake_update_title)
+
+    async with _client() as ac:
+        await ac.post("/chat", json={"message": "follow-up", "session_id": "sess-l"})
+
+    assert upgrades == []  # not the first turn → no LLM title
 
 
 async def test_chat_passes_prior_history_to_orchestrator(monkeypatch):
