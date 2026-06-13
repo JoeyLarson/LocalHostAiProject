@@ -326,7 +326,17 @@
       padding: 10px 14px;
       border-radius: 10px;
       font-size: 14px;
+      display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
     }
+    .err-retry {
+      flex: none;
+      background: none; border: 1px solid var(--danger); color: var(--err-text);
+      border-radius: 7px; padding: 4px 10px; font: inherit; font-size: 13px;
+      cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    .err-retry:hover { background: var(--danger); color: #fff; }
+    .err-retry:focus-visible { outline: 2px solid var(--danger); outline-offset: 2px; }
     details.plan {
       align-self: flex-start;
       max-width: 760px;
@@ -598,6 +608,37 @@
     .msg, details.plan { animation: msgIn 0.22s ease both; }
     .inspector-modal:not([hidden]) { animation: fadeIn 0.15s ease both; }
     .inspector-box { animation: modalIn 0.2s ease both; }
+
+    /* ======================================================================
+       Loading skeletons — shimmer placeholders shown only when a fetch is slow
+       enough to notice (see deferSkeleton in app.js). The shimmer is a moving
+       highlight sweeping across a panel-2 block; under prefers-reduced-motion
+       the global guard freezes the animation to a plain static block.
+       ====================================================================== */
+    .skeleton { position: relative; overflow: hidden; background: var(--panel-2); border-radius: 6px; }
+    .skeleton::after {
+      content: ""; position: absolute; inset: 0; transform: translateX(-100%);
+      background: linear-gradient(90deg, transparent,
+        color-mix(in srgb, var(--text) 9%, transparent), transparent);
+      animation: shimmer 1.3s ease-in-out infinite;
+    }
+    @keyframes shimmer { to { transform: translateX(100%); } }
+    .skel-line { height: 11px; border-radius: 5px; }
+    /* sidebar list rows */
+    .skel-row { padding: 9px 10px; display: flex; flex-direction: column; gap: 8px; }
+    .skel-row .skel-line.lg { width: 72%; }
+    .skel-row .skel-line.sm { width: 42%; height: 8px; }
+    /* chat history bubbles (mirror .msg geometry) */
+    .skel-msg {
+      align-self: flex-start; width: min(440px, 82%);
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 14px 14px 14px 2px; padding: 14px 16px;
+      display: flex; flex-direction: column; gap: 9px;
+    }
+    .skel-msg.user {
+      align-self: flex-end; width: min(280px, 60%);
+      background: var(--panel-2); border-radius: 14px 14px 2px 14px;
+    }
 
     /* ======================================================================
        Responsive / mobile — the desktop layout is fixed-width. The subtitle
