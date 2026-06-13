@@ -116,6 +116,40 @@ function clearLog() {
   log.innerHTML = "";
 }
 
+// --- loading skeletons -----------------------------------------------------
+// Render a shimmer placeholder, but only if the load is slow enough to notice —
+// a fast local fetch shouldn't flash a skeleton. deferSkeleton schedules the
+// render and returns a canceller to call once data arrives (or the load fails).
+function deferSkeleton(render, delay = 160) {
+  const t = setTimeout(render, delay);
+  return () => clearTimeout(t);
+}
+function renderSessionSkeleton(n = 5) {
+  sessionListEl.innerHTML = "";
+  for (let i = 0; i < n; i++) {
+    const row = el("div", "skel-row");
+    row.setAttribute("aria-hidden", "true"); // decorative — nothing for SR users
+    row.appendChild(el("div", "skeleton skel-line lg"));
+    row.appendChild(el("div", "skeleton skel-line sm"));
+    sessionListEl.appendChild(row);
+  }
+}
+function renderChatSkeleton() {
+  clearLog();
+  // A short, plausible transcript shape: assistant / user / assistant.
+  const bubbles = [["assistant", [92, 84, 66]], ["user", [55]], ["assistant", [88, 96, 72, 48]]];
+  for (const [who, widths] of bubbles) {
+    const msg = el("div", `skel-msg ${who}`);
+    msg.setAttribute("aria-hidden", "true");
+    for (const w of widths) {
+      const line = el("div", "skeleton skel-line");
+      line.style.width = w + "%";
+      msg.appendChild(line);
+    }
+    log.appendChild(msg);
+  }
+}
+
 // Curated starter prompts shown on a fresh chat. Static (not model-generated)
 // so the empty state is instant — pick one to fire it off immediately. They
 // lean multi-part to show off the plan → generate → write pipeline.
@@ -326,9 +360,19 @@ function closeInspector() {
   inspector.hidden = true;
   releaseFocus(); // return focus to whatever opened the inspector
 }
-function addError(text) {
+function addError(text, onRetry) {
   removeEmptyHint();
-  log.appendChild(el("div", "msg error", `⚠ ${text}`));
+  const bubble = el("div", "msg error");
+  bubble.appendChild(el("span", "err-text", `⚠ ${text}`));
+  // Failed turns pass a retry handler so the bubble isn't a dead end; other
+  // errors (delete/load) omit it and render as before.
+  if (typeof onRetry === "function") {
+    const retry = el("button", "err-retry", "↻ Retry");
+    retry.type = "button";
+    retry.addEventListener("click", () => { bubble.remove(); onRetry(); });
+    bubble.appendChild(retry);
+  }
+  log.appendChild(bubble);
   scroll();
 }
 function addPlan(plan) {
@@ -343,7 +387,7 @@ function addPlan(plan) {
 }
 // Build a live assistant turn: a pipeline card (plan + parallel subtasks with
 // status) above an answer that streams in. Returns handles the event loop drives.
-function startAssistantTurn() {
+function startAssistantTurn(message) {
   removeEmptyHint();
   const wrap = el("div", "msg assistant streaming");
 
@@ -411,7 +455,7 @@ function startAssistantTurn() {
     },
     fail(detail) {
       wrap.remove();
-      addError(detail);
+      addError(detail, () => retryTurn(message)); // Retry re-sends the same message
     },
   };
 }
@@ -481,11 +525,17 @@ function relativeTime(iso) {
 }
 
 async function loadSessions() {
+  // Skeleton only on a cold list — a background refresh that already has rows
+  // shouldn't flash placeholders over them.
+  const cold = !sessionListEl.querySelector(".session-item");
+  const cancel = cold ? deferSkeleton(() => renderSessionSkeleton()) : () => {};
   try {
     const res = await fetch(`${API_BASE}/sessions`);
     const data = await res.json();
+    cancel();
     renderSessionList(data.sessions || []);
   } catch (e) {
+    cancel();
     sessionListEl.innerHTML = "";
     sessionListEl.appendChild(el("div", "session-empty", "Couldn't load chats."));
   }
@@ -590,9 +640,11 @@ async function deleteAllChats() {
 }
 
 async function loadChat(sessionId) {
+  const cancel = deferSkeleton(renderChatSkeleton); // shimmer only if /history is slow
   try {
     const res = await fetch(`${API_BASE}/history/${sessionId}`);
     const data = await res.json();
+    cancel();
     clearLog();
     pinnedToBottom = true; // opening a chat lands at the latest turn
     setSessionId(sessionId);
@@ -606,6 +658,8 @@ async function loadChat(sessionId) {
     input.focus();
     attachRunsToHistory(sessionId, assistantEls);
   } catch (e) {
+    cancel();
+    clearLog(); // remove any skeleton before showing the error
     addError("Could not load that chat.");
   }
 }
@@ -683,7 +737,21 @@ async function sendMessage() {
   autoGrow();
   pinnedToBottom = true; // sending always follows to the latest
   addUser(message);
-  const turn = startAssistantTurn();
+  runTurn(message);
+}
+
+// Re-run a turn for an already-shown user message (no new user bubble) — used
+// by the Retry button on a failed turn's error bubble.
+function retryTurn(message) {
+  if (isGenerating || !message) return;
+  pinnedToBottom = true;
+  runTurn(message);
+}
+
+// Fetch + stream one assistant turn for `message`. The user bubble is already
+// in the log (added by sendMessage, or left in place from the failed attempt).
+async function runTurn(message) {
+  const turn = startAssistantTurn(message);
   const ctrl = new AbortController();
   currentAbort = ctrl;
   setGenerating(true);

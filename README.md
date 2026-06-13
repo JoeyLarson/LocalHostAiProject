@@ -89,7 +89,7 @@ another device on the same network, use your host machine's **LAN IP** instead.
    `192.168.x.x` or `10.0.x.x`. Ignore `127.0.0.1` and any Docker/WSL virtual
    adapter (those are usually `172.x.x.x`).
 2. **Browse to it from the phone:** `http://<LAN-IP>:<FRONTEND_PORT>` — e.g.
-   `http://192.168.0.241:8080` (or `:8090` on a machine that overrides
+   `http://192.168.1.42:8080` (or `:8090` on a machine that overrides
    `FRONTEND_PORT`). Use **`http`**, not `https`, and the **IP**, not `localhost`.
 3. **Open the Windows Firewall** for the frontend **and** backend ports. The page
    loads from the frontend port, but the browser then calls the backend directly
