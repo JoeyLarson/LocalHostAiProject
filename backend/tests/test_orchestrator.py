@@ -175,24 +175,29 @@ async def test_run_rejects_empty_query():
     [
         "What is the capital of France?",
         "Who wrote Hamlet?",
-        "Define entropy",
+        "Where is Mount Everest?",
     ],
 )
-def test_is_simple_query_true_for_single_intent(query):
+def test_is_simple_query_true_for_short_questions(query):
     assert orchestrator.is_simple_query(query) is True
 
 
 @pytest.mark.parametrize(
     "query",
     [
-        "Compare Python and Rust for web servers",
-        "List the planets and describe each",
-        "Explain step by step how a CPU works",
+        "Define entropy",  # not a question (no '?')
+        "Compare Python and Rust for web servers?",
+        "List the planets and describe each?",
+        "Explain step by step how a CPU works?",
         "What is X?\nAlso, what is Y?",  # multi-line / multi-question
-        "word " * 30,  # too long
+        "word " * 30 + "?",  # too long
+        # Real regressions from the UI: generative asks must show the full pipeline.
+        "Draft a friendly launch announcement email for a new local-first AI app.",
+        "Plan a 3-day trip to Tokyo with food, sights, and a rough daily budget.",
+        "Can you write a short poem about the sea?",  # compose verb despite '?'
     ],
 )
-def test_is_simple_query_false_for_multi_part(query):
+def test_is_simple_query_false_for_non_factual_or_multi_part(query):
     assert orchestrator.is_simple_query(query) is False
 
 
