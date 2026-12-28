@@ -4,10 +4,12 @@
 //   GET  /history/{id}        stored turns for one chat
 //   GET  /health              backend liveness
 //
-// The backend is published on host port 3000 (BACKEND_PORT). We derive the URL
-// from the current hostname so the page works via localhost or a LAN IP. Override
-// by setting window.API_BASE before this script.
-const API_BASE = window.API_BASE || `${location.protocol}//${location.hostname}:3000`;
+// The backend is published on host port BACKEND_PORT (default 3000), which nginx
+// passes to the page through /config.js. We derive the URL from the current
+// hostname so the page works via localhost or a LAN IP. Override by setting
+// window.API_BASE before this script.
+const API_BASE = window.API_BASE ||
+  `${location.protocol}//${location.hostname}:${window.BACKEND_PORT || 3000}`;
 
 const SESSION_KEY = "localai.session_id";
 

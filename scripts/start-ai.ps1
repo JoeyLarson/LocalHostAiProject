@@ -1,7 +1,7 @@
 # start-ai.ps1 — load the local AI (llama.cpp) onto the GPU and serve the chat UI.
 #
-# Configure for your machine: either edit the values below, or set the matching
-# environment variables. See README → "Running the local AI".
+# Configure for your machine: set the variables below in .env or as environment
+# variables (which win over .env), or edit the defaults. See README → "Running the local AI".
 #   LLAMA_SERVER  full path to llama-server.exe (Vulkan build)
 #   LLAMA_MODEL   full path to the .gguf model file
 #   LLM_PORT      host port (8080 is llama.cpp's default; 8081 here because a
@@ -9,19 +9,33 @@
 #   LLM_DEVICE    Vulkan device to use (Vulkan0 = first GPU; run
 #                 `llama-server --list-devices` to see your devices)
 
-$Server = if ($env:LLAMA_SERVER) { $env:LLAMA_SERVER } else { "G:\llamacpp\llama-server.exe" }
-$Model  = if ($env:LLAMA_MODEL)  { $env:LLAMA_MODEL }  else { "G:\llamacpp\models\Qwen2.5-14B-Instruct-Q4_K_M.gguf" }
+# Read this script's settings from the project's .env, if present.
+$EnvFile = Join-Path $PSScriptRoot "..\.env"
+if (Test-Path $EnvFile) {
+    foreach ($line in Get-Content $EnvFile) {
+        if ($line -match '^\s*(LLAMA_SERVER|LLAMA_MODEL|LLM_PORT|LLM_DEVICE)\s*=\s*(.+?)\s*$') {
+            $name = $Matches[1]
+            $value = $Matches[2].Trim('"', "'")
+            if (-not [Environment]::GetEnvironmentVariable($name)) {
+                [Environment]::SetEnvironmentVariable($name, $value)
+            }
+        }
+    }
+}
+
+$Server = if ($env:LLAMA_SERVER) { $env:LLAMA_SERVER } else { "C:\llamacpp\llama-server.exe" }
+$Model  = if ($env:LLAMA_MODEL)  { $env:LLAMA_MODEL }  else { "C:\llamacpp\models\Qwen2.5-14B-Instruct-Q4_K_M.gguf" }
 $Port   = if ($env:LLM_PORT)     { $env:LLM_PORT }     else { "8081" }
 $Device = if ($env:LLM_DEVICE)   { $env:LLM_DEVICE }   else { "Vulkan0" }
 
 if (-not (Test-Path $Server)) {
     Write-Host "llama-server not found at '$Server'." -ForegroundColor Red
-    Write-Host "Edit scripts/start-ai.ps1 or set the LLAMA_SERVER environment variable." -ForegroundColor Yellow
+    Write-Host "Set LLAMA_SERVER in .env or as an environment variable." -ForegroundColor Yellow
     exit 1
 }
 if (-not (Test-Path $Model)) {
     Write-Host "Model not found at '$Model'." -ForegroundColor Red
-    Write-Host "Edit scripts/start-ai.ps1 or set the LLAMA_MODEL environment variable." -ForegroundColor Yellow
+    Write-Host "Set LLAMA_MODEL in .env or as an environment variable." -ForegroundColor Yellow
     exit 1
 }
 

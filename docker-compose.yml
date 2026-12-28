@@ -80,6 +80,9 @@ services:
     build: ./frontend
     container_name: localai-frontend
     restart: unless-stopped
+    environment:
+      # Tells the page which host port the backend is published on.
+      BACKEND_PORT: ${BACKEND_PORT:-3000}
     ports:
       # Container serves on 80; host port is configurable. Default 8080, but on
       # hosts where 8080 is taken (e.g. native Apache) set FRONTEND_PORT in .env.
