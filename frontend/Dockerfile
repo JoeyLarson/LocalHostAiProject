@@ -1,8 +1,10 @@
 # Frontend image: static HTML/JS served by nginx. No build step.
 FROM nginx:alpine
 
-# Server config: disable caching of the static assets (see nginx.conf).
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+# Server config: disables caching and serves /config.js (see nginx.conf). Installed
+# as a template so the image's entrypoint substitutes ${BACKEND_PORT} at startup.
+ENV BACKEND_PORT=3000
+COPY nginx.conf /etc/nginx/templates/default.conf.template
 
 # Replace the default site with our static files.
 COPY index.html /usr/share/nginx/html/index.html
